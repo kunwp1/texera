@@ -267,11 +267,14 @@ object SiteOrchestrator extends LazyLogging {
       site.synchronized(site.keys = Some(keys))
       // Charged from just before the launch request: billing starts no earlier than that.
       val launchedAt = OffsetDateTime.now()
-      if (!ledger.launching(site.leaseKey, launchedAt))
+      // In memory first: from here the shutdown hook treats the machine as possibly requested.
+      site.synchronized(site.launchedAt = Some(launchedAt))
+      if (!ledger.launching(site.leaseKey, launchedAt)) {
+        site.synchronized(site.launchedAt = None)
         throw new IllegalStateException(
           s"the rental of ${site.leaseKey} was closed before it launched"
         )
-      site.synchronized(site.launchedAt = Some(launchedAt))
+      }
       val machine = site.provider.provision(
         ProvisionRequest(
           site.leaseKey,
@@ -487,9 +490,11 @@ object SiteOrchestrator extends LazyLogging {
   // including warm machines, which exist to outlive runs. Bounded: one stop attempt each.
   sys.addShutdownHook {
     leases.values.foreach { lease =>
-      // Launching means a machine may already have been requested; a queued lease has not.
-      val (machine, launching) =
-        lease.synchronized((lease.machine, lease.provisioning && lease.launchedAt.isDefined))
+      // Launching: a machine may already have been requested but is not recorded yet, so it
+      // cannot be stopped. A queued lease has none; a recorded machine is stopped below.
+      val (machine, launching) = lease.synchronized(
+        (lease.machine, lease.provisioning && lease.launchedAt.isDefined && lease.machine.isEmpty)
+      )
       val stopped = machine.forall(m => releaseWithRetry(lease.provider, m.machineId, attempts = 1))
       // A machine still being launched cannot be stopped yet: its rental stays open at its
       // reservation, which still bounds what it can cost.

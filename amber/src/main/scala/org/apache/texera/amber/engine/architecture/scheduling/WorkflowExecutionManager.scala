@@ -170,8 +170,8 @@ class WorkflowExecutionManager(
         workflowExecution.hasRegionExecution(region.id) &&
           workflowExecution.getRegionExecution(region.id).isCompleted
     )
-    if (paused && schedule.hasNext && siteScheduling.sitesOf(schedule.peek()).nonEmpty) {
-      return Future.Unit // resume advances again
+    if (paused && schedule.hasNext) {
+      return Future.Unit // a paused workflow starts no new level; resume advances again
     }
     if (schedule.hasNext) {
       siteScheduling.rentAhead(schedule)
