@@ -28,7 +28,7 @@ import org.apache.texera.common.config.{SiteConfig, SiteProfile, SiteRequirement
 import org.apache.texera.dao.SqlServer
 
 import java.time.{Duration => JDuration, OffsetDateTime}
-import java.util.concurrent.{Executors, ThreadFactory}
+import java.util.concurrent.{Executors, ScheduledFuture, ThreadFactory, TimeUnit}
 import scala.collection.concurrent.TrieMap
 import scala.collection.mutable.ArrayBuffer
 import scala.concurrent.duration._
@@ -45,9 +45,14 @@ import scala.util.control.NonFatal
   */
 object SiteOrchestrator extends LazyLogging {
 
-  /** One rental. Mutable fields are guarded by the instance's own lock. */
-  private final class ActiveSite(
-      val siteKey: String,
+  /**
+    * One rented machine. Keyed by the site key of the execution that rented it; a later
+    * execution of the same user can run on it while it is warm. Mutable fields are guarded by
+    * the instance's own lock.
+    */
+  private final class Lease(
+      val leaseKey: String,
+      val uid: Option[Int],
       val profile: SiteProfile,
       val provider: SiteProvider
   ) {
@@ -60,9 +65,26 @@ object SiteOrchestrator extends LazyLogging {
     var started: Boolean = false
     var released: Boolean = false
     var launchedAt: Option[OffsetDateTime] = None
+
+    /** Time left before the machine ends itself, or None if it has not launched. */
+    def remainingLifetime: Option[JDuration] =
+      launchedAt.map(at =>
+        JDuration.between(OffsetDateTime.now(), at.plusSeconds((profile.maxHours * 3600).toLong))
+      )
   }
 
-  private val sitesByExecution = TrieMap.empty[ExecutionIdentity, Seq[ActiveSite]]
+  // Each execution's site keys, and the lease each one runs on.
+  private val sitesByExecution = TrieMap.empty[ExecutionIdentity, Seq[String]]
+  private val leaseOfSite = TrieMap.empty[String, Lease]
+  // Idle leases kept for a later execution, by lease key, with the timer that ends them.
+  private val warm = TrieMap.empty[String, (Lease, ScheduledFuture[_])]
+  private val timers = Executors.newSingleThreadScheduledExecutor(new ThreadFactory {
+    override def newThread(r: Runnable): Thread = {
+      val t = new Thread(r, "site-warm-leases")
+      t.setDaemon(true)
+      t
+    }
+  })
 
   /**
     * Which coordinator rented a machine or rental. Many coordinators (one per computing unit)
@@ -149,8 +171,11 @@ object SiteOrchestrator extends LazyLogging {
     }
   }
 
-  def ownsSite(executionId: ExecutionIdentity, siteKey: String): Boolean =
-    sitesByExecution.get(executionId).exists(_.exists(_.siteKey == siteKey))
+  /** Whether the execution runs on the lease (the cluster role of a site node). */
+  def ownsSite(executionId: ExecutionIdentity, leaseKey: String): Boolean =
+    sitesByExecution
+      .get(executionId)
+      .exists(_.exists(siteKey => leaseOfSite.get(siteKey).exists(_.leaseKey == leaseKey)))
 
   /** The menu users and agents choose from. */
   def profiles: Seq[SiteProfile] = SiteConfig.profiles
@@ -182,7 +207,7 @@ object SiteOrchestrator extends LazyLogging {
           )
         )
     }
-    val sites = ArrayBuffer.empty[ActiveSite]
+    val sites = ArrayBuffer.empty[(String, Lease)]
     try requested.foreach { profile =>
       val provider = providers.getOrElse(
         profile.provider,
@@ -194,23 +219,34 @@ object SiteOrchestrator extends LazyLogging {
         )
       )
       val siteKey = PinnedSite.keyFor(profile.name, executionId)
-      ledger.reserve(siteKey, owner, uid, executionId.id, profile)
-      sites += new ActiveSite(siteKey, profile, provider)
+      takeWarm(uid, profile) match {
+        case Some(lease) =>
+          // Its reservation was made when it was rented and bounds its whole lifetime.
+          logger.info(s"execution site $siteKey runs on warm lease ${lease.leaseKey}")
+          ExecutionSites.alias(siteKey, lease.leaseKey)
+          sites += siteKey -> lease
+        case None =>
+          ledger.reserve(siteKey, owner, uid, executionId.id, profile)
+          ExecutionSites.expect(siteKey)
+          sites += siteKey -> new Lease(siteKey, uid, profile, provider)
+      }
     } catch {
       case NonFatal(e) =>
-        sites.foreach(site => ledger.settle(site.siteKey))
+        sites.foreach {
+          case (siteKey, lease) =>
+            if (lease.leaseKey == siteKey) ledger.settle(siteKey) else park(lease)
+            ExecutionSites.unalias(siteKey)
+        }
         throw e
     }
-    sitesByExecution.put(executionId, sites.toSeq)
-    sites.foreach { site =>
-      ExecutionSites.expect(site.siteKey)
-      // Renting per region: the scheduler starts each machine one level before the level that
-      // needs it (startRenting). Otherwise every machine starts now, with the run.
-      if (!SiteConfig.perRegionRental) startRenting(site.siteKey)
-    }
+    sites.foreach { case (siteKey, lease) => leaseOfSite.put(siteKey, lease) }
+    sitesByExecution.put(executionId, sites.map(_._1).toSeq)
+    // Renting per region: the scheduler starts each machine one level before the level that
+    // needs it (startRenting). Otherwise every machine starts now, with the run.
+    if (!SiteConfig.perRegionRental) sites.foreach { case (siteKey, _) => startRenting(siteKey) }
   }
 
-  private def bringUp(site: ActiveSite): Unit = {
+  private def bringUp(site: Lease): Unit = {
     val deadline = SiteConfig.joinTimeoutSeconds.seconds.fromNow
     // Released before its turn came: never launch it, just close the rental.
     val cancelled = site.synchronized {
@@ -225,17 +261,17 @@ object SiteOrchestrator extends LazyLogging {
       val launchedAt = OffsetDateTime.now()
       val machine = site.provider.provision(
         ProvisionRequest(
-          site.siteKey,
+          site.leaseKey,
           owner,
           site.profile,
           keys,
           (site.profile.maxHours * 3600).toLong.seconds,
-          connector.bootScript(site.siteKey)
+          connector.bootScript(site.leaseKey)
         )
       )
       // Recorded before anything else can fail, so a failure below still stops this machine.
       site.synchronized(site.machine = Some(machine))
-      ledger.launched(site.siteKey, machine.machineId, launchedAt)
+      ledger.launched(site.leaseKey, machine.machineId, launchedAt)
       val stillWanted = site.synchronized {
         site.launchedAt = Some(launchedAt)
         site.provisioning = false
@@ -247,14 +283,14 @@ object SiteOrchestrator extends LazyLogging {
       val node = connector.start(
         machine,
         site.profile,
-        SiteNodeSpec.forSite(site.siteKey),
+        SiteNodeSpec.forSite(site.leaseKey),
         keys,
         site.provider,
         deadline,
         reason =>
           ExecutionSites.failed(
-            site.siteKey,
-            new IllegalStateException(s"execution site ${site.siteKey} stopped ($reason)")
+            site.leaseKey,
+            new IllegalStateException(s"execution site ${site.leaseKey} stopped ($reason)")
           )
       )
       val keep = site.synchronized {
@@ -264,19 +300,16 @@ object SiteOrchestrator extends LazyLogging {
       if (!keep) teardown(site)
     } catch {
       case NonFatal(e) =>
-        logger.error(s"execution site ${site.siteKey} could not be started", e)
-        ExecutionSites.failed(site.siteKey, e)
+        logger.error(s"execution site ${site.leaseKey} could not be started", e)
+        ExecutionSites.failed(site.leaseKey, e)
         site.synchronized(site.provisioning = false)
         teardown(site)
     }
   }
 
-  private def find(siteKey: String): Option[ActiveSite] =
-    sitesByExecution.values.flatten.find(_.siteKey == siteKey)
-
   /** Starts bringing the site's machine up, if it has not started yet. Returns at once. */
   def startRenting(siteKey: String): Unit =
-    find(siteKey).foreach { site =>
+    leaseOfSite.get(siteKey).foreach { site =>
       val start = site.synchronized {
         val first = !site.started && !site.released
         site.started = true
@@ -286,29 +319,71 @@ object SiteOrchestrator extends LazyLogging {
       if (start) pool.submit(new Runnable { override def run(): Unit = bringUp(site) })
     }
 
-  /** Tears down one site whose regions have all finished, before the execution ends. */
-  def releaseSite(siteKey: String): Unit =
-    find(siteKey).foreach { site =>
-      site.synchronized(site.released = true)
-      ExecutionSites.releasing(siteKey)
-      pool.submit(new Runnable { override def run(): Unit = teardown(site) })
+  /** Lets go of one site whose regions have all finished, before the execution ends. */
+  def releaseSite(siteKey: String): Unit = retire(siteKey)
+
+  /** Lets go of every site of the execution. Idempotent. */
+  def release(executionId: ExecutionIdentity): Unit =
+    sitesByExecution.remove(executionId).foreach(_.foreach(retire))
+
+  /**
+    * The execution is done with the site: keep its machine warm for a later execution when that
+    * is enabled and worthwhile, otherwise stop it.
+    */
+  private def retire(siteKey: String): Unit =
+    leaseOfSite.remove(siteKey).foreach { lease =>
+      ExecutionSites.unalias(siteKey)
+      if (worthKeeping(lease)) park(lease) else end(lease)
     }
 
-  /** Tears down every site of the execution. Idempotent. */
-  def release(executionId: ExecutionIdentity): Unit =
-    sitesByExecution
-      .remove(executionId)
-      .foreach(_.foreach { site =>
-        site.synchronized(site.released = true)
-        ExecutionSites.releasing(site.siteKey)
-        pool.submit(new Runnable { override def run(): Unit = teardown(site) })
-      })
+  private def worthKeeping(lease: Lease): Boolean =
+    SiteConfig.warmLeaseSeconds > 0 && lease.synchronized {
+      !lease.released && lease.node.isDefined
+    } && ExecutionSites.joinedFuture(lease.leaseKey).exists(_.value.exists(_.isSuccess)) &&
+      lease.remainingLifetime.exists(
+        _.compareTo(JDuration.ofMinutes(SiteConfig.warmMinRemainingMinutes)) > 0
+      )
+
+  /** Keeps an idle lease for a later execution, and ends it if none takes it in time. */
+  private def park(lease: Lease): Unit = {
+    val timer = timers.schedule(
+      new Runnable {
+        override def run(): Unit = warm.remove(lease.leaseKey).foreach { case (l, _) => end(l) }
+      },
+      SiteConfig.warmLeaseSeconds.toLong,
+      TimeUnit.SECONDS
+    )
+    warm.put(lease.leaseKey, (lease, timer))
+    logger.info(s"keeping ${lease.leaseKey} warm for ${SiteConfig.warmLeaseSeconds}s")
+  }
+
+  /** Takes a warm lease the user rented for this profile, if one still has life left. */
+  private def takeWarm(uid: Option[Int], profile: SiteProfile): Option[Lease] =
+    warm.values
+      .collect {
+        case (lease, _) if lease.uid == uid && lease.profile.name == profile.name => lease
+      }
+      .find(lease =>
+        lease.remainingLifetime.exists(
+          _.compareTo(JDuration.ofMinutes(SiteConfig.warmMinRemainingMinutes)) > 0
+        ) && warm.remove(lease.leaseKey).exists { case (_, timer) => timer.cancel(false); true }
+      )
+
+  private def end(lease: Lease): Unit = {
+    lease.synchronized(lease.released = true)
+    ExecutionSites.releasing(lease.leaseKey)
+    pool.submit(new Runnable { override def run(): Unit = teardown(lease) })
+  }
+
+  /** A site node left the cluster without being asked to; a warm lease on it is gone. */
+  def nodeLost(leaseKey: String): Unit =
+    warm.remove(leaseKey).foreach { case (lease, timer) => timer.cancel(false); end(lease) }
 
   /**
     * Stops the node and the machine and closes the rental. While the machine is still being
     * launched there is nothing to stop yet; [[bringUp]] calls this again once it returns.
     */
-  private def teardown(site: ActiveSite): Unit = {
+  private def teardown(site: Lease): Unit = {
     val (node, machine, keys, settle) = site.synchronized {
       val taken = (site.node, site.machine, site.keys, !site.provisioning)
       site.node = None
@@ -316,19 +391,19 @@ object SiteOrchestrator extends LazyLogging {
       if (!site.provisioning) site.keys = None
       taken
     }
-    leaveCluster(site.siteKey)
-    node.foreach(n => quietly(s"closing the session to ${site.siteKey}")(n.close()))
+    leaveCluster(site.leaseKey)
+    node.foreach(n => quietly(s"closing the session to ${site.leaseKey}")(n.close()))
     // A machine that could not be stopped keeps billing, so its rental stays open at its
     // reservation (which still bounds it); the next startup's reaper retries the release.
     val stopped = machine.forall(m => releaseWithRetry(site.provider, m.machineId))
     if (settle && stopped) {
       keys.foreach(_.delete())
-      ledger.settle(site.siteKey).foreach { charged =>
-        logger.info(f"execution site ${site.siteKey} released, charged $$$charged%.4f")
+      ledger.settle(site.leaseKey).foreach { charged =>
+        logger.info(f"execution site ${site.leaseKey} released, charged $$$charged%.4f")
       }
-      if (ExecutionSites.joinedFuture(site.siteKey).forall(!_.isCompleted)) {
-        ExecutionSites.failed(site.siteKey, new IllegalStateException("execution site released"))
-        ExecutionSites.forget(site.siteKey)
+      if (ExecutionSites.joinedFuture(site.leaseKey).forall(!_.isCompleted)) {
+        ExecutionSites.failed(site.leaseKey, new IllegalStateException("execution site released"))
+        ExecutionSites.forget(site.leaseKey)
       }
     }
   }
@@ -373,8 +448,9 @@ object SiteOrchestrator extends LazyLogging {
     */
   def reapOrphans(): Unit = {
     if (!SiteConfig.enabled) return
+    val inUse = (leaseOfSite.values.map(_.leaseKey) ++ warm.keys).toSet
     val stillRunning = providers.values.toSeq.flatMap { provider =>
-      try provider.listOwned(owner).filterNot { orphan =>
+      try provider.listOwned(owner).filterNot(m => inUse.contains(m.siteKey)).filterNot { orphan =>
         logger
           .warn(s"reaping orphaned execution-site machine ${orphan.machineId} (${orphan.siteKey})")
         releaseWithRetry(provider, orphan.machineId)
@@ -388,8 +464,9 @@ object SiteOrchestrator extends LazyLogging {
       }
     }
     val keepOpen = stillRunning.map(_.siteKey).toSet
-    ledger.openRentals(owner).filterNot(r => keepOpen.contains(r.siteKey)).foreach { rental =>
-      ledger.settle(rental.siteKey)
+    ledger.openRentals(owner).filterNot(r => keepOpen(r.siteKey) || inUse(r.siteKey)).foreach {
+      rental =>
+        ledger.settle(rental.siteKey)
     }
   }
 

@@ -33,5 +33,9 @@ case class WorkflowSettings(
     // Logical operator id -> what the operator needs from its machine. Resolved at run start to
     // the cheapest profile that satisfies it, and from then on treated like operatorSites. An
     // operator listed in both runs where operatorSites names.
-    operatorRequirements: Map[String, SiteRequirement] = Map.empty
+    operatorRequirements: Map[String, SiteRequirement] = Map.empty,
+    // Write the data crossing between execution sites (and between a site and the computing
+    // unit) to storage instead of streaming it, so each side runs as its own region. Slower,
+    // but losing a rented machine then costs only the regions that ran on it.
+    materializeSiteBoundaries: Boolean = false
 )

@@ -34,6 +34,8 @@ export interface WorkflowSettings {
   // Operator ID -> requirements for its machine (GPUs, memory, ...); the engine rents the
   // cheapest execution site that satisfies them. Kept as-is so saving a workflow preserves it.
   operatorRequirements?: Record<string, Record<string, unknown>>;
+  // Write data crossing between execution sites to storage instead of streaming it.
+  materializeSiteBoundaries?: boolean;
 }
 
 /**

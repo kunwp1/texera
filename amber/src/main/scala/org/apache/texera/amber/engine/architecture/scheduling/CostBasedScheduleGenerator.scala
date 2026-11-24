@@ -46,6 +46,13 @@ import scala.util.{Failure, Success, Try}
 
 object CostBasedScheduleGenerator {
 
+  /** Links whose two ends run on different execution sites (or one on a site, one not). */
+  def siteBoundaryLinks(plan: PhysicalPlan): Set[PhysicalLink] = {
+    def siteOf(opId: PhysicalOpIdentity): Option[String] =
+      plan.getOperator(opId).locationPreference.collect { case PinnedSite(siteKey) => siteKey }
+    plan.links.filter(link => siteOf(link.fromOpId) != siteOf(link.toOpId))
+  }
+
   /**
     * The execution mode to schedule under: MATERIALIZED when any operator in
     * `physicalPlan` requires it (e.g. the loop operators, whose back-edge is a
@@ -96,6 +103,18 @@ class CostBasedScheduleGenerator(
   private val costEstimatorMemoization
       : mutable.Map[CostEstimatorMemoKey, (ResourceConfig, Double)] =
     new mutable.HashMap()
+
+  /**
+    * Links every schedule must materialize: blocking and dependee links, plus, when the workflow
+    * asks for it, every link between operators on different execution sites. A materialized
+    * site boundary becomes a region boundary backed by storage, so losing a rented machine costs
+    * only the regions that ran on it, at the price of writing that edge's data out.
+    */
+  private def mustMaterialize: Set[PhysicalLink] =
+    physicalPlan.getBlockingAndDependeeLinks ++
+      (if (workflowContext.workflowSettings.materializeSiteBoundaries)
+         CostBasedScheduleGenerator.siteBoundaryLinks(physicalPlan)
+       else Set.empty)
 
   def generate(): (Schedule, PhysicalPlan) = {
     val startTime = System.nanoTime()
@@ -395,7 +414,7 @@ class CostBasedScheduleGenerator(
         physicalPlan.getNonBridgeNonBlockingLinks
       } else {
         physicalPlan.links.diff(
-          physicalPlan.getBlockingAndDependeeLinks
+          mustMaterialize
         )
       }
     // Queue to hold states to be explored, starting with the empty set
@@ -428,7 +447,7 @@ class CostBasedScheduleGenerator(
         }
         visited.add(currentState)
         tryConnectRegionDAG(
-          physicalPlan.getBlockingAndDependeeLinks ++ currentState
+          mustMaterialize ++ currentState
         ) match {
           case Left(regionDAG) =>
             updateOptimumIfApplicable(regionDAG)
@@ -459,7 +478,7 @@ class CostBasedScheduleGenerator(
         */
       def addNeighborStatesToFrontier(): Unit = {
         val allCurrentMaterializedEdges =
-          currentState ++ physicalPlan.getBlockingAndDependeeLinks
+          currentState ++ mustMaterialize
         // Generate and enqueue all neighbour states that haven't been visited
         var candidateEdges = originalNonBlockingEdges
           .diff(currentState)
@@ -512,7 +531,7 @@ class CostBasedScheduleGenerator(
     } else if (neighbors.nonEmpty) {
       val minCostNeighborState = neighbors.minBy(neighborState =>
         tryConnectRegionDAG(
-          physicalPlan.getBlockingAndDependeeLinks ++ neighborState
+          mustMaterialize ++ neighborState
         ) match {
           case Left(regionDAG) => allocateResourcesAndEvaluateCost(regionDAG)
           case Right(_)        => Double.MaxValue
@@ -563,13 +582,13 @@ class CostBasedScheduleGenerator(
     val startTime = System.nanoTime()
     // Starting from a state where all non-blocking edges are materialized
     val originalSeedState = physicalPlan.links.diff(
-      physicalPlan.getBlockingAndDependeeLinks
+      mustMaterialize
     )
 
     // Chain optimization: an edge in the same chain as a blocking edge should not be materialized
     val seedStateOptimizedByChainsIfApplicable = if (oChains) {
       val edgesInChainWithBlockingEdge = physicalPlan.maxChains
-        .filter(chain => chain.intersect(physicalPlan.getBlockingAndDependeeLinks).nonEmpty)
+        .filter(chain => chain.intersect(mustMaterialize).nonEmpty)
         .flatten
       originalSeedState.diff(edgesInChainWithBlockingEdge)
     } else {
@@ -600,7 +619,7 @@ class CostBasedScheduleGenerator(
       inQueue.remove(currentState)
       visited.add(currentState)
       tryConnectRegionDAG(
-        physicalPlan.getBlockingAndDependeeLinks ++ currentState
+        mustMaterialize ++ currentState
       ) match {
         case Left(regionDAG) =>
           updateOptimumIfApplicable(regionDAG)

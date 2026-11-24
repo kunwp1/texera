@@ -118,6 +118,7 @@ class ClusterListener extends Actor with AmberLogging {
     }
     val cause = new RuntimeException(s"execution site $siteKey at $address left the cluster")
     ExecutionSites.failed(siteKey, cause)
+    SiteOrchestrator.nodeLost(siteKey)
     WorkflowService.getAllWorkflowServices
       .flatMap(workflow => Option(workflow.executionService.getValue))
       .filter(service => SiteOrchestrator.ownsSite(service.workflowContext.executionId, siteKey))

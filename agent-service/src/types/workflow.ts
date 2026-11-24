@@ -112,6 +112,8 @@ export interface WorkflowSettings {
   // Operator ID -> what the operator needs from its machine; the engine rents the cheapest
   // execution site that satisfies it. An operator in both maps runs where operatorSites names.
   readonly operatorRequirements?: Readonly<Record<string, SiteRequirement>>;
+  // Write data crossing between execution sites to storage instead of streaming it.
+  readonly materializeSiteBoundaries?: boolean;
 }
 
 /** Lower bounds and filters on an operator's machine; absent fields do not constrain. */

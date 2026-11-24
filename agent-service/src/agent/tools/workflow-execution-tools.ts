@@ -286,6 +286,7 @@ async function executeWorkflowHttp(
       dataTransferBatchSize: settings.dataTransferBatchSize,
       operatorSites: settings.operatorSites ?? {},
       operatorRequirements: settings.operatorRequirements ?? {},
+      materializeSiteBoundaries: settings.materializeSiteBoundaries ?? false,
     },
     timeoutSeconds,
     maxOperatorResultCharLimit: config.maxOperatorResultCharLimit ?? DEFAULT_AGENT_SETTINGS.maxOperatorResultCharLimit,

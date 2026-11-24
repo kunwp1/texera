@@ -84,6 +84,8 @@ object SiteConfig {
   val masterHostname: String = conf.getString("master-hostname")
   val owner: String = conf.getString("owner")
   val joinTimeoutSeconds: Int = conf.getInt("join-timeout-seconds")
+  val warmLeaseSeconds: Int = conf.getInt("warm-lease-seconds")
+  val warmMinRemainingMinutes: Int = conf.getInt("warm-min-remaining-minutes")
   val perRegionRental: Boolean = conf.getString("provision") match {
     case "per-region" => true
     case "at-start"   => false

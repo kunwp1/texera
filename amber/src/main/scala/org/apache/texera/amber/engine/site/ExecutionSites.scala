@@ -29,10 +29,11 @@ import scala.concurrent.{Await, Future, Promise, TimeoutException}
 /**
   * Where each execution's rented nodes are, as seen by this coordinator.
   *
-  * A site is one rental (one node) for one execution and one profile, named by
-  * [[org.apache.texera.amber.core.workflow.PinnedSite.keyFor]]. The node joins the cluster
-  * carrying the role [[roleOf]] of its key; the cluster listener reports joins and departures
-  * here. Worker placement waits on [[awaitAddresses]], so provisioning can run while the
+  * A site is one execution's use of one profile, named by
+  * [[org.apache.texera.amber.core.workflow.PinnedSite.keyFor]]. It runs on a lease: one rented
+  * machine, keyed by the site key of the execution that rented it, whose node joins the cluster
+  * carrying the role [[roleOf]] of that key. A later execution can run on a warm lease through
+  * an [[alias]]. The cluster listener reports joins and departures here. Worker placement waits on [[awaitAddresses]], so provisioning can run while the
   * operators upstream of the site are still executing.
   */
 object ExecutionSites {
@@ -49,27 +50,37 @@ object ExecutionSites {
     @volatile var releasing: Boolean = false
   }
 
+  // Keyed by lease: one rented machine, whose node carries the lease key in its role.
   private val entries = TrieMap.empty[String, Entry]
+  // An execution's site key -> the lease it runs on, when the lease was rented by an earlier
+  // execution and kept warm. A site key without an alias is its own lease.
+  private val aliases = TrieMap.empty[String, String]
+
+  private def entry(key: String): Option[Entry] = entries.get(aliases.getOrElse(key, key))
 
   /** Starts tracking a site; placement on it waits until its node joins or the site fails. */
   def expect(siteKey: String): Unit = entries.putIfAbsent(siteKey, new Entry)
 
-  def joined(siteKey: String, address: Address): Unit =
-    entries.get(siteKey).foreach(_.joined.trySuccess(address))
+  /** Lets an execution's site run on an existing lease (a warm machine). */
+  def alias(siteKey: String, leaseKey: String): Unit = aliases.put(siteKey, leaseKey)
+
+  def unalias(siteKey: String): Unit = aliases.remove(siteKey)
+
+  def joined(leaseKey: String, address: Address): Unit =
+    entries.get(leaseKey).foreach(_.joined.trySuccess(address))
 
   /** The site will never come up; placement on it fails with `cause` instead of timing out. */
-  def failed(siteKey: String, cause: Throwable): Unit =
-    entries.get(siteKey).foreach(_.joined.tryFailure(cause))
+  def failed(key: String, cause: Throwable): Unit =
+    entry(key).foreach(_.joined.tryFailure(cause))
 
   /** Marks the node's coming departure as intended, so it is not treated as a crash. */
-  def releasing(siteKey: String): Unit = entries.get(siteKey).foreach(_.releasing = true)
+  def releasing(leaseKey: String): Unit = entries.get(leaseKey).foreach(_.releasing = true)
 
-  def isReleasing(siteKey: String): Boolean = entries.get(siteKey).exists(_.releasing)
+  def isReleasing(leaseKey: String): Boolean = entries.get(leaseKey).exists(_.releasing)
 
-  def forget(siteKey: String): Unit = entries.remove(siteKey)
+  def forget(leaseKey: String): Unit = entries.remove(leaseKey)
 
-  def joinedFuture(siteKey: String): Option[Future[Address]] =
-    entries.get(siteKey).map(_.joined.future)
+  def joinedFuture(key: String): Option[Future[Address]] = entry(key).map(_.joined.future)
 
   /**
     * Blocks until the site's node has joined. Called while deploying workers, so a site that
