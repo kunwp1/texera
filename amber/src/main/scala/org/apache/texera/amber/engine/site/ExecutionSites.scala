@@ -56,6 +56,7 @@ object ExecutionSites {
   // execution and kept warm. A site key without an alias is its own lease.
   private val aliases = TrieMap.empty[String, String]
 
+  // Every lookup takes a site key or a lease key; a lease key resolves to itself.
   private def entry(key: String): Option[Entry] = entries.get(aliases.getOrElse(key, key))
 
   /** Starts tracking a site; placement on it waits until its node joins or the site fails. */
@@ -67,16 +68,16 @@ object ExecutionSites {
   def unalias(siteKey: String): Unit = aliases.remove(siteKey)
 
   def joined(leaseKey: String, address: Address): Unit =
-    entries.get(leaseKey).foreach(_.joined.trySuccess(address))
+    entry(leaseKey).foreach(_.joined.trySuccess(address))
 
   /** The site will never come up; placement on it fails with `cause` instead of timing out. */
   def failed(key: String, cause: Throwable): Unit =
     entry(key).foreach(_.joined.tryFailure(cause))
 
   /** Marks the node's coming departure as intended, so it is not treated as a crash. */
-  def releasing(leaseKey: String): Unit = entries.get(leaseKey).foreach(_.releasing = true)
+  def releasing(leaseKey: String): Unit = entry(leaseKey).foreach(_.releasing = true)
 
-  def isReleasing(leaseKey: String): Boolean = entries.get(leaseKey).exists(_.releasing)
+  def isReleasing(leaseKey: String): Boolean = entry(leaseKey).exists(_.releasing)
 
   def forget(leaseKey: String): Unit = entries.remove(leaseKey)
 

@@ -65,21 +65,7 @@ class ExecutionSiteResource {
     val spent = SiteOrchestrator.spentUsd(Some(user.getUid.intValue()))
     ExecutionSiteMenu(
       enabled = true,
-      SiteOrchestrator.profiles.map(p =>
-        ExecutionSiteOption(
-          p.name,
-          p.description,
-          p.gpu,
-          p.pricePerHourUsd,
-          p.maxHours,
-          p.architecture,
-          p.vcpus,
-          p.memoryGib,
-          p.gpus,
-          p.gpuModel,
-          p.gpuMemoryGib
-        )
-      ),
+      ExecutionSiteResource.options,
       math.max(0, SiteConfig.spendCapPerUserUsd - spent)
     )
   }
@@ -98,3 +84,23 @@ class ExecutionSiteResource {
 }
 
 case class ResolvedSite(site: Option[String], error: Option[String])
+
+object ExecutionSiteResource {
+  // The menu is fixed by configuration: built once, not per request.
+  lazy val options: Seq[ExecutionSiteOption] =
+    SiteOrchestrator.profiles.map(p =>
+      ExecutionSiteOption(
+        p.name,
+        p.description,
+        p.gpu,
+        p.pricePerHourUsd,
+        p.maxHours,
+        p.architecture,
+        p.vcpus,
+        p.memoryGib,
+        p.gpus,
+        p.gpuModel,
+        p.gpuMemoryGib
+      )
+    )
+}

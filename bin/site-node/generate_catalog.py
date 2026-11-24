@@ -147,7 +147,6 @@ def profiles(prices: dict, max_hours: float) -> list:
                     "description": description,
                     "price-per-hour-usd": round(float(entry["price"]), 6),
                     "max-hours": max_hours,
-                    "gpu": gpus > 0,
                     "architecture": arch,
                     "vcpus": vcpus,
                     "memory-gib": memory,
@@ -179,7 +178,7 @@ def render(region: str, rows: list) -> str:
     body.append(
         '    { name = "local-docker", provider = "docker", instance-type = "container", '
         'description = "A container on this machine, for testing", price-per-hour-usd = 0, '
-        'max-hours = 1, gpu = false, architecture = "x86_64", vcpus = 0, memory-gib = 0, gpus = 0, '
+        'max-hours = 1, architecture = "x86_64", vcpus = 0, memory-gib = 0, gpus = 0, '
         'gpu-model = "", gpu-memory-gib = 0, accelerator = "" }'
     )
     body.append("]")

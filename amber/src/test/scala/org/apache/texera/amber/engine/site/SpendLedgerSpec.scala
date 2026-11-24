@@ -37,7 +37,7 @@ import scala.util.Try
 class SpendLedgerSpec extends AnyFlatSpec with BeforeAndAfterAll with MockTexeraDB {
 
   // $6/hour for at most an hour: every rental reserves $6.
-  private val profile = SiteProfile("p", "docker", "container", "test", 6.0, 1.0, gpu = false)
+  private val profile = SiteProfile("p", "docker", "container", "test", 6.0, 1.0)
 
   override protected def beforeAll(): Unit = initializeDBAndReplaceDSLContext()
   override protected def afterAll(): Unit = shutdownDB()

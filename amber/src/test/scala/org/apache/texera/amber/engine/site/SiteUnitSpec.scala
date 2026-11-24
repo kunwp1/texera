@@ -168,8 +168,8 @@ class SiteUnitSpec extends AnyFlatSpec {
   // ---------------- providers ----------------
 
   private val gpuProfile =
-    SiteProfile("gpu-small", "ec2", "g5.xlarge", "A10G", 1.006, 1, gpu = true)
-  private val cpuProfile = gpuProfile.copy(name = "cpu", instanceType = "c7i.4xlarge", gpu = false)
+    SiteProfile("gpu-small", "ec2", "g5.xlarge", "A10G", 1.006, 1, gpus = 1)
+  private val cpuProfile = gpuProfile.copy(name = "cpu", instanceType = "c7i.4xlarge", gpus = 0)
 
   private def ec2 =
     new Ec2SiteProvider(

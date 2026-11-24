@@ -30,7 +30,6 @@ final case class SiteProfile(
     description: String,
     pricePerHourUsd: Double,
     maxHours: Double,
-    gpu: Boolean,
     // "x86_64" or "arm64": which machine image and node image build the machine boots.
     architecture: String = "x86_64",
     // Hardware, for matching requirements. Zero/empty when unknown (e.g. the docker site).
@@ -44,6 +43,9 @@ final case class SiteProfile(
 ) {
   // The ledger reserves this before renting; the machine cannot bill longer than max-hours.
   def worstCaseUsd: Double = pricePerHourUsd * maxHours
+
+  // An NVIDIA GPU the site image can use: the node then runs with the GPU image.
+  def gpu: Boolean = gpus > 0
 }
 
 /**
@@ -64,7 +66,7 @@ final case class SiteRequirement(
 ) {
   def satisfiedBy(p: SiteProfile): Boolean =
     p.accelerator.isEmpty &&
-      gpus.forall(n => p.gpus >= n && (n == 0 || p.gpu)) &&
+      gpus.forall(p.gpus >= _) &&
       gpuMemoryGib.forall(p.gpuMemoryGib >= _) &&
       gpuModels.forall(models =>
         models.isEmpty || models.exists(m => p.gpuModel.toLowerCase.contains(m.toLowerCase))
@@ -125,7 +127,6 @@ object SiteConfig {
         description = p.getString("description"),
         pricePerHourUsd = p.getDouble("price-per-hour-usd"),
         maxHours = p.getDouble("max-hours"),
-        gpu = p.getBoolean("gpu"),
         architecture = optional(p, "architecture", p.getString).getOrElse("x86_64"),
         vcpus = optional(p, "vcpus", p.getInt).getOrElse(0),
         memoryGib = optional(p, "memory-gib", p.getDouble).getOrElse(0.0),

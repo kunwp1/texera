@@ -71,7 +71,6 @@ class SiteConfigSpec extends AnyFlatSpec {
       "",
       price,
       1,
-      gpus > 0,
       architecture,
       vcpus,
       memoryGib,
@@ -89,7 +88,7 @@ class SiteConfigSpec extends AnyFlatSpec {
     ec2("a10g", 1.01, gpus = 1, gpuModel = "NVIDIA A10G", gpuMemoryGib = 24),
     ec2("a10g.x4", 5.67, gpus = 4, gpuModel = "NVIDIA A10G", gpuMemoryGib = 24, vcpus = 48),
     ec2("inferentia", 0.05, accelerator = "AWS Inferentia2"),
-    SiteProfile("docker", "docker", "container", "", 0, 1, gpu = false)
+    SiteProfile("docker", "docker", "container", "", 0, 1)
   )
 
   private def resolve(r: SiteRequirement, providers: Set[String] = Set("ec2")) =

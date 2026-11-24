@@ -65,7 +65,10 @@ final case class SiteNodeBundle(distDir: Path, amberHome: Path) extends LazyLogg
       amberHome.resolve("src/main/resources") -> "/texera/amber/src/main/resources"
     ).filter { case (host, _) => Files.isDirectory(host) }
 
-  /** A digest of every file in the bundle, so an unchanged build is uploaded only once. */
+  /**
+    * A digest of every file's path, size and modification time: cheap to compute over hundreds
+    * of megabytes of jars, and any rebuild changes it, so a node never runs a stale build.
+    */
   lazy val contentHash: String = {
     val digest = MessageDigest.getInstance("SHA-256")
     mounts.foreach {
@@ -78,8 +81,9 @@ final case class SiteNodeBundle(distDir: Path, amberHome: Path) extends LazyLogg
           .toSeq
           .sortBy(_.toString)
           .foreach { file =>
-            digest.update((target + "/" + root.relativize(file)).getBytes("UTF-8"))
-            digest.update(Files.readAllBytes(file))
+            val stamp = s"$target/${root.relativize(file)}:${Files.size(file)}:" +
+              Files.getLastModifiedTime(file).toMillis
+            digest.update(stamp.getBytes("UTF-8"))
           }
     }
     digest.digest().take(12).map("%02x".format(_)).mkString
@@ -90,7 +94,21 @@ final case class SiteNodeBundle(distDir: Path, amberHome: Path) extends LazyLogg
     * node can download it from for the next `validFor`, without credentials of its own. The
     * archive unpacks to the layout the node expects under /texera/amber.
     */
-  def publish(s3Uri: String, region: String, validFor: Duration): String = {
+  // The last URL handed out, and until when it stays valid; reused while it has a while left.
+  private var published: Option[(String, java.time.Instant)] = None
+
+  def publish(s3Uri: String, region: String, validFor: Duration): String =
+    synchronized {
+      // Serialized: rentals starting together share one upload and one URL.
+      val now = java.time.Instant.now()
+      published.filter(_._2.isAfter(now.plus(validFor.dividedBy(2)))).map(_._1).getOrElse {
+        val url = upload(s3Uri, region, validFor)
+        published = Some((url, now.plus(validFor)))
+        url
+      }
+    }
+
+  private def upload(s3Uri: String, region: String, validFor: Duration): String = {
     val uri = new URI(s3Uri)
     val bucket = uri.getHost
     val key = (uri.getPath.stripPrefix("/").stripSuffix("/") + s"/bundle-$contentHash.tar.gz")

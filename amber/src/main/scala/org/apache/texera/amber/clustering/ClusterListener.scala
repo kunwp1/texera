@@ -105,27 +105,6 @@ class ClusterListener extends Actor with AmberLogging {
     }
   }
 
-  /**
-    * A rented node left. Only the execution that rented it can be affected: every other
-    * execution has no worker there. A departure the execution asked for (its release at the
-    * end of the run) is expected; any other one fails that execution if it is still running.
-    */
-  private def siteNodeRemoved(siteKey: String, address: Address): Unit = {
-    if (ExecutionSites.isReleasing(siteKey)) {
-      logger.info(s"execution site $siteKey at $address released")
-      ExecutionSites.forget(siteKey)
-      return
-    }
-    val cause = new RuntimeException(s"execution site $siteKey at $address left the cluster")
-    ExecutionSites.failed(siteKey, cause)
-    SiteOrchestrator.nodeLost(siteKey)
-    WorkflowService.getAllWorkflowServices
-      .flatMap(workflow => Option(workflow.executionService.getValue))
-      .filter(service => SiteOrchestrator.ownsSite(service.workflowContext.executionId, siteKey))
-      .filterNot(service => isTerminal(service.executionStateStore.metadataStore.getState.state))
-      .foreach(service => forcefullyStop(service, cause))
-  }
-
   private def isTerminal(state: WorkflowAggregatedState): Boolean =
     state == COMPLETED || state == FAILED || state == KILLED
 
@@ -136,45 +115,58 @@ class ClusterListener extends Actor with AmberLogging {
           logger.info(s"execution site $siteKey joined at ${member.address}")
           ExecutionSites.joined(siteKey, member.address)
         }
-      case MemberRemoved(member, _) if ExecutionSites.siteKeyOfRoles(member.roles).isDefined =>
-        siteNodeRemoved(ExecutionSites.siteKeyOfRoles(member.roles).get, member.address)
-      case MemberRemoved(member, status) =>
-        logger.info("Cluster node " + member + " is down!")
-        val futures = new ArrayBuffer[Future[_]]
-        WorkflowService.getAllWorkflowServices.foreach { workflow =>
-          val executionService = workflow.executionService.getValue
-          if (
-            executionService != null && executionService.executionStateStore.metadataStore.getState.state != COMPLETED
-          ) {
-            if (ApplicationConfig.isFaultToleranceEnabled) {
-              logger.info(
-                s"Trigger recovery process for execution id = ${executionService.executionStateStore.metadataStore.getState.executionId.id}"
+      case MemberRemoved(member, _) =>
+        // A shared node may hold workers of any execution; a rented site node only those of
+        // the executions running on it. Its release at the end of a run is expected.
+        val lease = ExecutionSites.siteKeyOfRoles(member.roles)
+        if (lease.exists(ExecutionSites.isReleasing)) {
+          logger.info(s"execution site ${lease.get} at ${member.address} released")
+          lease.foreach(ExecutionSites.forget)
+        } else {
+          logger.info("Cluster node " + member + " is down!")
+          lease.foreach { leaseKey =>
+            ExecutionSites.failed(
+              leaseKey,
+              new RuntimeException(
+                s"execution site $leaseKey at ${member.address} left the cluster"
               )
-              try {
-                futures.append(executionService.client.notifyNodeFailure(member.address))
-              } catch {
-                case t: Throwable =>
-                  logger.warn(
-                    s"execution ${executionService.workflowContext.executionId.id} cannot recover! forcing it to stop"
-                  )
-                  forcefullyStop(executionService, t)
-              }
-            } else {
-              logger.info(
-                s"Kill execution id = ${executionService.executionStateStore.metadataStore.getState.executionId.id}"
-              )
-              forcefullyStop(
-                executionService,
-                new RuntimeException("fault tolerance is not enabled")
-              )
-            }
+            )
+            SiteOrchestrator.nodeLost(leaseKey)
           }
+          val futures = new ArrayBuffer[Future[_]]
+          WorkflowService.getAllWorkflowServices
+            .flatMap(workflow => Option(workflow.executionService.getValue))
+            .filterNot(service =>
+              isTerminal(service.executionStateStore.metadataStore.getState.state)
+            )
+            .filter(service =>
+              lease.forall(SiteOrchestrator.ownsSite(service.workflowContext.executionId, _))
+            )
+            .foreach { executionService =>
+              val executionId = executionService.workflowContext.executionId.id
+              if (ApplicationConfig.isFaultToleranceEnabled) {
+                logger.info(s"Trigger recovery process for execution id = $executionId")
+                try {
+                  futures.append(executionService.client.notifyNodeFailure(member.address))
+                } catch {
+                  case t: Throwable =>
+                    logger.warn(s"execution $executionId cannot recover! forcing it to stop")
+                    forcefullyStop(executionService, t)
+                }
+              } else {
+                logger.info(s"Kill execution id = $executionId")
+                forcefullyStop(
+                  executionService,
+                  new RuntimeException("fault tolerance is not enabled")
+                )
+              }
+            }
+          Await.all(futures.toSeq: _*)
         }
-        Await.all(futures.toSeq: _*)
       case other => //skip
     }
 
-    numWorkerNodesInCluster = cluster.state.members.size
+    numWorkerNodesInCluster = getAllAddress.size
     SessionState.getAllSessionStates.foreach { state =>
       state.send(ClusterStatusUpdateEvent(numWorkerNodesInCluster))
     }

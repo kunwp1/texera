@@ -23,25 +23,16 @@ import type { WorkflowState } from "../workflow-state";
 import { createErrorResult, createToolResult } from "./tools-utility";
 import { executionEndpointFor, type ExecutionConfig } from "./workflow-execution-tools";
 import type { SiteRequirement } from "../../types/workflow";
+import {
+  fetchExecutionSiteMenu,
+  resolveExecutionSite,
+  type ExecutionSite,
+  type ExecutionSiteMenu,
+} from "../../api/execution-site-api";
 
 export const TOOL_NAME_LIST_EXECUTION_SITES = "listExecutionSites";
 export const TOOL_NAME_SET_OPERATOR_EXECUTION_SITE = "setOperatorExecutionSite";
 export const TOOL_NAME_SET_OPERATOR_REQUIREMENTS = "setOperatorRequirements";
-
-interface ExecutionSite {
-  name: string;
-  description: string;
-  gpu: boolean;
-  pricePerHourUsd: number;
-  maxHours: number;
-  architecture: string;
-}
-
-interface ExecutionSiteMenu {
-  enabled: boolean;
-  sites: ExecutionSite[];
-  remainingBudgetUsd: number;
-}
 
 /** Narrows the menu, which can list every machine type a cloud offers (well over a thousand). */
 export interface SiteFilter {
@@ -63,16 +54,6 @@ export function filterSites(sites: ExecutionSite[], filter: SiteFilter): Executi
       (filter.maxPricePerHourUsd === undefined || s.pricePerHourUsd <= filter.maxPricePerHourUsd) &&
       words.every(w => `${s.name} ${s.description}`.toLowerCase().includes(w))
   );
-}
-
-async function fetchMenu(config: ExecutionConfig): Promise<ExecutionSiteMenu> {
-  const response = await fetch(`${executionEndpointFor(config)}/api/execution-site/menu`, {
-    headers: { Authorization: `Bearer ${config.userToken}` },
-  });
-  if (!response.ok) {
-    throw new Error(`could not read the execution sites: ${response.status} ${await response.text()}`);
-  }
-  return (await response.json()) as ExecutionSiteMenu;
 }
 
 function formatMenu(menu: ExecutionSiteMenu, workflowState: WorkflowState, filter: SiteFilter): string {
@@ -123,7 +104,13 @@ export function createListExecutionSitesTool(workflowState: WorkflowState, getCo
     }),
     execute: async (filter: SiteFilter) => {
       try {
-        return createToolResult(formatMenu(await fetchMenu(getConfig()), workflowState, filter));
+        return createToolResult(
+          formatMenu(
+            await fetchExecutionSiteMenu(executionEndpointFor(getConfig()), getConfig().userToken),
+            workflowState,
+            filter
+          )
+        );
       } catch (error: any) {
         return createErrorResult(error.message || String(error));
       }
@@ -149,7 +136,7 @@ export function createSetOperatorExecutionSiteTool(workflowState: WorkflowState,
       }
       if (args.site !== null) {
         try {
-          const menu = await fetchMenu(getConfig());
+          const menu = await fetchExecutionSiteMenu(executionEndpointFor(getConfig()), getConfig().userToken);
           if (!menu.enabled) return createErrorResult("Execution sites are not enabled on this deployment.");
           if (!menu.sites.some(s => s.name === args.site)) {
             return createErrorResult(
@@ -168,21 +155,6 @@ export function createSetOperatorExecutionSiteTool(workflowState: WorkflowState,
       );
     },
   });
-}
-
-async function previewResolution(
-  config: ExecutionConfig,
-  requirement: SiteRequirement
-): Promise<{ site?: string; error?: string }> {
-  const response = await fetch(`${executionEndpointFor(config)}/api/execution-site/resolve`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${config.userToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify(requirement),
-  });
-  if (!response.ok) {
-    throw new Error(`could not resolve the requirement: ${response.status} ${await response.text()}`);
-  }
-  return (await response.json()) as { site?: string; error?: string };
 }
 
 /**
@@ -219,7 +191,11 @@ export function createSetOperatorRequirementsTool(workflowState: WorkflowState, 
         return createToolResult(`Operator ${args.operatorId} has no machine requirement any more.`);
       }
       try {
-        const { site, error } = await previewResolution(getConfig(), args.requirement);
+        const { site, error } = await resolveExecutionSite(
+          executionEndpointFor(getConfig()),
+          getConfig().userToken,
+          args.requirement
+        );
         if (!site) return createErrorResult(error ?? "No execution site satisfies this requirement.");
         workflowState.setOperatorRequirement(args.operatorId, args.requirement);
         return createToolResult(

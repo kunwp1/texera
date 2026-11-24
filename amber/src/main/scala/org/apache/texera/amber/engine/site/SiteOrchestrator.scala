@@ -25,6 +25,7 @@ import org.apache.texera.amber.core.virtualidentity.ExecutionIdentity
 import org.apache.texera.amber.core.workflow.PinnedSite
 import org.apache.texera.amber.engine.common.AmberRuntime
 import org.apache.texera.common.config.{SiteConfig, SiteProfile, SiteRequirement}
+import org.apache.texera.common.util.RetryUtil
 import org.apache.texera.dao.SqlServer
 
 import java.time.{Duration => JDuration, OffsetDateTime}
@@ -68,16 +69,20 @@ object SiteOrchestrator extends LazyLogging {
     // Its node left the cluster unasked: never keep or hand out this lease again.
     @volatile var lost: Boolean = false
 
-    /** Time left before the machine ends itself, or None if it has not launched. */
-    def remainingLifetime: Option[JDuration] =
-      launchedAt.map(at =>
-        JDuration.between(OffsetDateTime.now(), at.plusSeconds((profile.maxHours * 3600).toLong))
+    /** Whether the machine has launched and has enough lifetime left to be worth reusing. */
+    def hasLifeLeft: Boolean =
+      launchedAt.exists(at =>
+        JDuration
+          .between(OffsetDateTime.now(), at.plusSeconds((profile.maxHours * 3600).toLong))
+          .compareTo(JDuration.ofMinutes(SiteConfig.warmMinRemainingMinutes)) > 0
       )
   }
 
   // Each execution's site keys, and the lease each one runs on.
   private val sitesByExecution = TrieMap.empty[ExecutionIdentity, Seq[String]]
   private val leaseOfSite = TrieMap.empty[String, Lease]
+  // Every lease this coordinator holds (in use or warm), by lease key, until it is ended.
+  private val leases = TrieMap.empty[String, Lease]
   // Idle leases kept for a later execution, by lease key, with the timer that ends them.
   private val warm = TrieMap.empty[String, (Lease, ScheduledFuture[_])]
   private val timers = Executors.newSingleThreadScheduledExecutor(new ThreadFactory {
@@ -177,7 +182,7 @@ object SiteOrchestrator extends LazyLogging {
   def ownsSite(executionId: ExecutionIdentity, leaseKey: String): Boolean =
     sitesByExecution
       .get(executionId)
-      .exists(_.exists(siteKey => leaseOfSite.get(siteKey).exists(_.leaseKey == leaseKey)))
+      .exists(_.exists(leaseOfSite.get(_).exists(_.leaseKey == leaseKey)))
 
   /** The menu users and agents choose from. */
   def profiles: Seq[SiteProfile] = SiteConfig.profiles
@@ -230,7 +235,9 @@ object SiteOrchestrator extends LazyLogging {
         case None =>
           ledger.reserve(siteKey, owner, uid, executionId.id, profile)
           ExecutionSites.expect(siteKey)
-          sites += siteKey -> new Lease(siteKey, uid, profile, provider)
+          val lease = new Lease(siteKey, uid, profile, provider)
+          leases.put(siteKey, lease)
+          sites += siteKey -> lease
       }
     } catch {
       case NonFatal(e) =>
@@ -262,6 +269,7 @@ object SiteOrchestrator extends LazyLogging {
       // Charged from just before the launch request: billing starts no earlier than that.
       val launchedAt = OffsetDateTime.now()
       ledger.launching(site.leaseKey, launchedAt)
+      site.synchronized(site.launchedAt = Some(launchedAt))
       val machine = site.provider.provision(
         ProvisionRequest(
           site.leaseKey,
@@ -276,7 +284,6 @@ object SiteOrchestrator extends LazyLogging {
       site.synchronized(site.machine = Some(machine))
       ledger.launched(site.leaseKey, machine.machineId)
       val stillWanted = site.synchronized {
-        site.launchedAt = Some(launchedAt)
         site.provisioning = false
         !site.released
       }
@@ -296,27 +303,7 @@ object SiteOrchestrator extends LazyLogging {
             new IllegalStateException(s"execution site ${site.leaseKey} stopped ($reason)")
           )
       )
-      // The connector returns once the engine is starting; joining the cluster can still fail
-      // silently (a wrong address, a blocked port). Fail the site if it has not joined in time,
-      // since nothing else would: the scheduler waits for the join without a deadline.
-      timers.schedule(
-        new Runnable {
-          override def run(): Unit =
-            if (ExecutionSites.joinedFuture(site.leaseKey).exists(!_.isCompleted)) {
-              ExecutionSites.failed(
-                site.leaseKey,
-                new IllegalStateException(
-                  s"execution site ${site.leaseKey} did not join the cluster within " +
-                    s"${SiteConfig.joinTimeoutSeconds}s"
-                )
-              )
-              site.lost = true
-              end(site)
-            }
-        },
-        math.max(1L, deadline.timeLeft.toSeconds),
-        TimeUnit.SECONDS
-      )
+      failIfNotJoinedBy(site, deadline)
       val keep = site.synchronized {
         site.node = Some(node)
         !site.released
@@ -330,6 +317,31 @@ object SiteOrchestrator extends LazyLogging {
         teardown(site)
     }
   }
+
+  /**
+    * The connector returns once the engine is starting; joining the cluster can still fail
+    * silently (a wrong address, a blocked port). Fails the site if it has not joined by the
+    * deadline, since nothing else would: the scheduler waits for the join without one.
+    */
+  private def failIfNotJoinedBy(site: Lease, deadline: Deadline): Unit =
+    timers.schedule(
+      new Runnable {
+        override def run(): Unit =
+          if (ExecutionSites.joinedFuture(site.leaseKey).exists(!_.isCompleted)) {
+            ExecutionSites.failed(
+              site.leaseKey,
+              new IllegalStateException(
+                s"execution site ${site.leaseKey} did not join the cluster within " +
+                  s"${SiteConfig.joinTimeoutSeconds}s"
+              )
+            )
+            site.lost = true
+            end(site)
+          }
+      },
+      math.max(1L, deadline.timeLeft.toSeconds),
+      TimeUnit.SECONDS
+    )
 
   /** Starts bringing the site's machine up, if it has not started yet. Returns at once. */
   def startRenting(siteKey: String): Unit =
@@ -364,9 +376,7 @@ object SiteOrchestrator extends LazyLogging {
     SiteConfig.warmLeaseSeconds > 0 && !lease.lost && lease.synchronized {
       !lease.released && lease.node.isDefined
     } && ExecutionSites.joinedFuture(lease.leaseKey).exists(_.value.exists(_.isSuccess)) &&
-      lease.remainingLifetime.exists(
-        _.compareTo(JDuration.ofMinutes(SiteConfig.warmMinRemainingMinutes)) > 0
-      )
+      lease.hasLifeLeft
 
   /** Keeps an idle lease for a later execution, and ends it if none takes it in time. */
   private def park(lease: Lease): Unit = {
@@ -388,9 +398,8 @@ object SiteOrchestrator extends LazyLogging {
         case (lease, _) if lease.uid == uid && lease.profile.name == profile.name => lease
       }
       .find(lease =>
-        lease.remainingLifetime.exists(
-          _.compareTo(JDuration.ofMinutes(SiteConfig.warmMinRemainingMinutes)) > 0
-        ) && warm.remove(lease.leaseKey).exists { case (_, timer) => timer.cancel(false); true }
+        lease.hasLifeLeft &&
+          warm.remove(lease.leaseKey).exists { case (_, timer) => timer.cancel(false); true }
       )
 
   private def end(lease: Lease): Unit = {
@@ -401,14 +410,9 @@ object SiteOrchestrator extends LazyLogging {
 
   /** A site node left the cluster without being asked to; a warm lease on it is gone. */
   def nodeLost(leaseKey: String): Unit = {
-    // In use: marked lost, so retiring it ends it instead of keeping it warm.
-    leaseOfSite.values.filter(_.leaseKey == leaseKey).foreach(_.lost = true)
-    warm.remove(leaseKey).foreach {
-      case (lease, timer) =>
-        lease.lost = true
-        timer.cancel(false)
-        end(lease)
-    }
+    // In use, it is ended when retired; warm, it is ended now.
+    leases.get(leaseKey).foreach(_.lost = true)
+    warm.remove(leaseKey).foreach { case (lease, timer) => timer.cancel(false); end(lease) }
   }
 
   /**
@@ -430,6 +434,7 @@ object SiteOrchestrator extends LazyLogging {
     val stopped = machine.forall(m => releaseWithRetry(site.provider, m.machineId))
     if (settle && stopped) {
       keys.foreach(_.delete())
+      leases.remove(site.leaseKey)
       ledger.settle(site.leaseKey).foreach { charged =>
         logger.info(f"execution site ${site.leaseKey} released, charged $$$charged%.4f")
       }
@@ -440,20 +445,20 @@ object SiteOrchestrator extends LazyLogging {
     }
   }
 
+  /** Stops the machine, retrying with backoff; false if it could not be stopped. */
   private def releaseWithRetry(provider: SiteProvider, machineId: String): Boolean =
-    (0 until 5).exists { attempt =>
-      if (attempt > 0) Thread.sleep(2000L << attempt)
-      try { provider.release(machineId); true }
-      catch {
-        case NonFatal(e) =>
-          logger.warn(s"releasing $machineId failed (attempt ${attempt + 1} of 5)", e)
-          false
-      }
-    } || {
-      logger.error(
-        s"could not stop $machineId; its rental stays open and it ends itself at its lifetime cap"
-      )
-      false
+    try {
+      RetryUtil.withBackoff(
+        s"stop $machineId",
+        maxAttempts = 5,
+        initialDelayMillis = 4000,
+        onRetry = attempt => logger.warn(attempt.message)
+      )(provider.release(machineId))
+      true
+    } catch {
+      case NonFatal(e) =>
+        logger.error(s"$e; its rental stays open and it ends itself at its lifetime cap")
+        false
     }
 
   /**
@@ -475,7 +480,7 @@ object SiteOrchestrator extends LazyLogging {
   // A coordinator that exits (a computing unit terminated, a restart) stops what it rented,
   // including warm machines, which exist to outlive runs. Bounded: one stop attempt each.
   sys.addShutdownHook {
-    (leaseOfSite.values ++ warm.values.map(_._1)).toSeq.distinct.foreach { lease =>
+    leases.values.foreach { lease =>
       val machine = lease.synchronized(lease.machine)
       val stopped = machine.forall { m =>
         try { lease.provider.release(m.machineId); true }
@@ -494,7 +499,7 @@ object SiteOrchestrator extends LazyLogging {
   def reapOrphans(): Unit = {
     if (!SiteConfig.enabled) return
     ledger.settleExpired()
-    val inUse = (leaseOfSite.values.map(_.leaseKey) ++ warm.keys).toSet
+    val inUse = leases.keySet
     val stillRunning = providers.values.toSeq.flatMap { provider =>
       try provider.listOwned(owner).filterNot(m => inUse.contains(m.siteKey)).filterNot { orphan =>
         logger

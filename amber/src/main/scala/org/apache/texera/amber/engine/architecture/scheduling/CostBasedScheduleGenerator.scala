@@ -110,11 +110,19 @@ class CostBasedScheduleGenerator(
     * site boundary becomes a region boundary backed by storage, so losing a rented machine costs
     * only the regions that ran on it, at the price of writing that edge's data out.
     */
-  private def mustMaterialize: Set[PhysicalLink] =
-    physicalPlan.getBlockingAndDependeeLinks ++
-      (if (workflowContext.workflowSettings.materializeSiteBoundaries)
-         CostBasedScheduleGenerator.siteBoundaryLinks(physicalPlan)
-       else Set.empty)
+  private def mustMaterialize: Set[PhysicalLink] = {
+    // Asked once per visited search state: computed once per plan (the plan is a var).
+    if (!(mustMaterializeFor eq physicalPlan)) {
+      mustMaterializeCache = physicalPlan.getBlockingAndDependeeLinks ++
+        (if (workflowContext.workflowSettings.materializeSiteBoundaries)
+           CostBasedScheduleGenerator.siteBoundaryLinks(physicalPlan)
+         else Set.empty)
+      mustMaterializeFor = physicalPlan
+    }
+    mustMaterializeCache
+  }
+  private var mustMaterializeFor: PhysicalPlan = _
+  private var mustMaterializeCache: Set[PhysicalLink] = Set.empty
 
   def generate(): (Schedule, PhysicalPlan) = {
     val startTime = System.nanoTime()

@@ -19,10 +19,11 @@
 
 package org.apache.texera.amber.engine.site
 
+import org.apache.commons.io.FileUtils
+
 import java.nio.charset.StandardCharsets
 import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.{Files, Path}
-import java.util.Comparator
 import scala.sys.process._
 
 /**
@@ -48,13 +49,7 @@ final case class SiteKeys(directory: Path) {
   }
 
   /** Removes the private keys. */
-  def delete(): Unit =
-    if (Files.exists(directory)) {
-      Files
-        .walk(directory)
-        .sorted(Comparator.reverseOrder[Path]())
-        .forEach(p => Files.deleteIfExists(p))
-    }
+  def delete(): Unit = if (Files.exists(directory)) FileUtils.deleteDirectory(directory.toFile)
 
   private def read(path: Path): String =
     new String(Files.readAllBytes(path), StandardCharsets.UTF_8)

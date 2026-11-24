@@ -83,9 +83,11 @@ class SiteScheduling(
     * earlier regions, so their sites are kept until the execution ends.
     */
   def releaseFinished(schedule: Schedule, isCompleted: Region => Boolean): Unit = {
+    if (!perRegionRental) return
     val regions = schedule.getRegions
-    if (!perRegionRental || regions.exists(_.getOperators.exists(_.isLoopStart))) return
-    sitesOf(regions).diff(released).foreach { siteKey =>
+    val pending = sitesOf(regions).diff(released)
+    if (pending.isEmpty || regions.exists(_.getOperators.exists(_.isLoopStart))) return
+    pending.foreach { siteKey =>
       val using = regions.filter(region => sitesOf(Seq(region)).contains(siteKey))
       if (using.forall(isCompleted)) {
         released += siteKey

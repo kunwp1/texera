@@ -95,6 +95,7 @@ object AmberRuntime extends LazyLogging {
         pekko.remote.artery.canonical.port = 2552
         pekko.remote.artery.canonical.hostname = $localIpAddress
         pekko.cluster.seed-nodes = [ "pekko://Amber@$localIpAddress:2552" ]
+        pekko.cluster.roles = [ "coordinator" ]
         """)
       .withFallback(pekkoConfig)
       .resolve()

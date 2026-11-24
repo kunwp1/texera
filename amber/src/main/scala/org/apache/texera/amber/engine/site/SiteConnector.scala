@@ -123,16 +123,22 @@ private[site] object Ssh extends LazyLogging {
     )
   }
 
-  /** Returns (exit code, stdout, stderr). The script is sent on stdin, never on a command line. */
-  def run(machine: SiteMachine, keys: SiteKeys, script: String): (Int, String, String) = {
-    val process = new ProcessBuilder(
-      (baseCommand(machine, keys) ++ Seq(
-        s"${machine.sshUser}@${machine.sshHost}",
-        s"${machine.sudo} bash -s".trim
-      )): _*
-    ).start()
+  private def target(machine: SiteMachine): String = s"${machine.sshUser}@${machine.sshHost}"
+
+  // Runs the script sent on stdin as root; scripts never go on a command line.
+  private def rootShell(machine: SiteMachine): String = s"${machine.sudo} bash -s".trim
+
+  private def feed(process: Process, script: String): Unit = {
     process.getOutputStream.write(script.getBytes(StandardCharsets.UTF_8))
     process.getOutputStream.close()
+  }
+
+  /** Returns (exit code, stdout, stderr). */
+  def run(machine: SiteMachine, keys: SiteKeys, script: String): (Int, String, String) = {
+    val process = new ProcessBuilder(
+      (baseCommand(machine, keys) :+ target(machine) :+ rootShell(machine)): _*
+    ).start()
+    feed(process, script)
     val out = new String(process.getInputStream.readAllBytes(), StandardCharsets.UTF_8)
     val err = new String(process.getErrorStream.readAllBytes(), StandardCharsets.UTF_8)
     (process.waitFor(), out, err.trim)
@@ -152,17 +158,10 @@ private[site] object Ssh extends LazyLogging {
       onExit: String => Unit
   ): RunningNode = {
     val control = Seq("-o", "ControlMaster=yes", "-o", s"ControlPath=${controlPath(keys)}")
-    val process = new ProcessBuilder(
-      (baseCommand(machine, keys) ++ control ++ Seq(
-        "-o",
-        "ExitOnForwardFailure=yes"
-      ) ++ options ++ Seq(
-        s"${machine.sshUser}@${machine.sshHost}",
-        s"${machine.sudo} bash -s".trim
-      )): _*
-    ).redirectErrorStream(true).start()
-    process.getOutputStream.write(script.getBytes(StandardCharsets.UTF_8))
-    process.getOutputStream.close()
+    val command = baseCommand(machine, keys) ++ control ++ Seq("-o", "ExitOnForwardFailure=yes") ++
+      options :+ target(machine) :+ rootShell(machine)
+    val process = new ProcessBuilder(command: _*).redirectErrorStream(true).start()
+    feed(process, script)
     val pump = new Thread(
       () => {
         val reader = new BufferedReader(
@@ -211,15 +210,15 @@ private[site] object Ssh extends LazyLogging {
       "forward",
       "-R",
       s"127.0.0.1:$port:127.0.0.1:$port",
-      s"${machine.sshUser}@${machine.sshHost}"
+      target(machine)
     ).redirectErrorStream(true).start().waitFor()
     if (exit != 0)
       throw new IllegalStateException(s"could not forward port $port to ${machine.machineId}")
   }
 
   /** A port that is free on this machine's loopback right now. */
-  def freeLocalPort(avoid: Set[Int]): Int = {
-    val port = Iterator
+  def freeLocalPort(avoid: Set[Int]): Int =
+    Iterator
       .continually {
         val socket = new ServerSocket()
         try {
@@ -227,10 +226,9 @@ private[site] object Ssh extends LazyLogging {
           socket.getLocalPort
         } finally socket.close()
       }
-      .find(p => !avoid.contains(p))
+      .find(!avoid.contains(_))
       .get
-    port
-  }
+
 }
 
 /**
