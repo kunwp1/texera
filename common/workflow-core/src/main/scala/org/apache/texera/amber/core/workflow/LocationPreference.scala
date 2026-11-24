@@ -19,6 +19,8 @@
 
 package org.apache.texera.amber.core.workflow
 
+import org.apache.texera.amber.core.virtualidentity.ExecutionIdentity
+
 // LocationPreference defines where operators should run.
 sealed trait LocationPreference extends Serializable
 
@@ -31,3 +33,15 @@ object PreferCoordinator extends LocationPreference
 // - Operator A: Worker 1 -> Node 1, Worker 2 -> Node 2, Worker 3 -> Node 3
 // - Operator B: Worker 1 -> Node 1, Worker 2 -> Node 2
 object RoundRobinPreference extends LocationPreference
+
+// PinnedSite: Run every worker on the rented execution site `siteKey`, and nowhere else.
+// Unlike the two preferences above there is no fallback: an operator the user sent to a
+// GPU machine must not quietly run on the laptop because the machine is late.
+// `siteKey` names one rental for one execution (see ExecutionSites.siteKey).
+final case class PinnedSite(siteKey: String) extends LocationPreference
+
+object PinnedSite {
+  // One rental per profile per execution: operators sharing a profile share the machine.
+  def keyFor(profile: String, executionId: ExecutionIdentity): String =
+    s"$profile@${executionId.id}"
+}

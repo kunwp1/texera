@@ -109,6 +109,22 @@ export class WorkflowState {
     return Array.from(this.operators.values());
   }
 
+  getSettings(): WorkflowSettings {
+    return { ...this.settings };
+  }
+
+  /** The execution site the operator runs on, or undefined for the default computing unit. */
+  getOperatorSite(operatorId: string): string | undefined {
+    return this.settings.operatorSites?.[operatorId];
+  }
+
+  /** Sends the operator to `site`, or back to the default computing unit when `site` is null. */
+  setOperatorSite(operatorId: string, site: string | null): void {
+    const { [operatorId]: _previous, ...others } = this.settings.operatorSites ?? {};
+    const operatorSites = site === null ? others : { ...others, [operatorId]: site };
+    this.settings = { ...this.settings, operatorSites };
+  }
+
   getAllEnabledOperators(): OperatorPredicate[] {
     return this.getAllOperators();
   }
@@ -125,6 +141,7 @@ export class WorkflowState {
 
     this.operatorsToViewResult.delete(operatorId);
     this.operatorPositions.delete(operatorId);
+    this.setOperatorSite(operatorId, null);
     const deleted = this.operators.delete(operatorId);
 
     if (deleted) {

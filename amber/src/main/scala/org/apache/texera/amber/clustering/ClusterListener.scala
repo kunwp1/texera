@@ -29,11 +29,14 @@ import org.apache.texera.common.config.ApplicationConfig
 import org.apache.texera.amber.core.virtualidentity.ActorVirtualIdentity
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.EXECUTION_FAILURE
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
   COMPLETED,
-  FAILED
+  FAILED,
+  KILLED
 }
 import org.apache.texera.amber.engine.common.AmberLogging
+import org.apache.texera.amber.engine.site.{ExecutionSites, SiteOrchestrator}
 import org.apache.texera.amber.error.ErrorUtils.getStackTraceWithAllCauses
 import org.apache.texera.web.SessionState
 import org.apache.texera.web.model.websocket.response.ClusterStatusUpdateEvent
@@ -75,8 +78,11 @@ class ClusterListener extends Actor with AmberLogging {
       println(other)
   }
 
+  // Nodes any operator may be placed on. A rented execution-site node is reserved for the
+  // operators sent to it, so it is left out here and reached only through its site key.
   private def getAllAddress: Iterable[Address] = {
     cluster.state.members
+      .filter(member => ExecutionSites.siteKeyOfRoles(member.roles).isEmpty)
       .map(_.address)
   }
 
@@ -99,8 +105,38 @@ class ClusterListener extends Actor with AmberLogging {
     }
   }
 
+  /**
+    * A rented node left. Only the execution that rented it can be affected: every other
+    * execution has no worker there. A departure the execution asked for (its release at the
+    * end of the run) is expected; any other one fails that execution if it is still running.
+    */
+  private def siteNodeRemoved(siteKey: String, address: Address): Unit = {
+    if (ExecutionSites.isReleasing(siteKey)) {
+      logger.info(s"execution site $siteKey at $address released")
+      ExecutionSites.forget(siteKey)
+      return
+    }
+    val cause = new RuntimeException(s"execution site $siteKey at $address left the cluster")
+    ExecutionSites.failed(siteKey, cause)
+    WorkflowService.getAllWorkflowServices
+      .flatMap(workflow => Option(workflow.executionService.getValue))
+      .filter(service => SiteOrchestrator.ownsSite(service.workflowContext.executionId, siteKey))
+      .filterNot(service => isTerminal(service.executionStateStore.metadataStore.getState.state))
+      .foreach(service => forcefullyStop(service, cause))
+  }
+
+  private def isTerminal(state: WorkflowAggregatedState): Boolean =
+    state == COMPLETED || state == FAILED || state == KILLED
+
   private def updateClusterStatus(evt: MemberEvent): Unit = {
     evt match {
+      case MemberUp(member) =>
+        ExecutionSites.siteKeyOfRoles(member.roles).foreach { siteKey =>
+          logger.info(s"execution site $siteKey joined at ${member.address}")
+          ExecutionSites.joined(siteKey, member.address)
+        }
+      case MemberRemoved(member, _) if ExecutionSites.siteKeyOfRoles(member.roles).isDefined =>
+        siteNodeRemoved(ExecutionSites.siteKeyOfRoles(member.roles).get, member.address)
       case MemberRemoved(member, status) =>
         logger.info("Cluster node " + member + " is down!")
         val futures = new ArrayBuffer[Future[_]]
@@ -137,7 +173,7 @@ class ClusterListener extends Actor with AmberLogging {
       case other => //skip
     }
 
-    numWorkerNodesInCluster = getAllAddress.size
+    numWorkerNodesInCluster = cluster.state.members.size
     SessionState.getAllSessionStates.foreach { state =>
       state.send(ClusterStatusUpdateEvent(numWorkerNodesInCluster))
     }

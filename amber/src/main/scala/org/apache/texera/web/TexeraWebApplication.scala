@@ -133,6 +133,7 @@ class TexeraWebApplication
     environment.jersey.register(classOf[SystemMetadataResource])
 
     environment.jersey.register(classOf[HealthCheckResource])
+    environment.jersey.register(classOf[ExecutionSiteResource])
 
     setupJwtAuth(environment)
 

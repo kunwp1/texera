@@ -23,7 +23,7 @@ import org.apache.pekko.actor.{ActorSystem, Cancellable, DeadLetter, Props}
 import org.apache.pekko.serialization.{Serialization, SerializationExtension}
 import com.typesafe.config.{Config, ConfigFactory}
 import org.apache.texera.amber.clustering.ClusterListener
-import org.apache.texera.common.config.PekkoConfig
+import org.apache.texera.common.config.{PekkoConfig, SiteConfig}
 import org.apache.texera.amber.engine.architecture.messaginglayer.DeadLetterMonitorActor
 
 import java.io.{BufferedReader, InputStreamReader}
@@ -84,7 +84,9 @@ object AmberRuntime extends LazyLogging {
 
   def startActorMaster(clusterMode: Boolean): Unit = {
     var localIpAddress = "localhost"
-    if (clusterMode) {
+    if (SiteConfig.masterHostname.nonEmpty) {
+      localIpAddress = SiteConfig.masterHostname
+    } else if (clusterMode) {
       localIpAddress = getNodeIpAddress
     }
 
@@ -101,17 +103,32 @@ object AmberRuntime extends LazyLogging {
 
   def pekkoConfig: Config = PekkoConfig.pekkoConfig
 
-  def startActorWorker(mainNodeAddress: Option[String]): Unit = {
+  def startActorWorker(mainNodeAddress: Option[String]): Unit =
+    startActorWorker(mainNodeAddress, advertised = None, roles = Seq.empty)
+
+  /**
+    * @param advertised the host and port this node tells the cluster to dial it at, when the
+    *                   default (its public IP, any port) is not how the coordinator reaches it,
+    *                   e.g. through an SSH forward to a fixed port.
+    * @param roles      cluster roles; an execution site's node carries its site's role, which
+    *                   keeps it out of every other operator's round-robin placement.
+    */
+  def startActorWorker(
+      mainNodeAddress: Option[String],
+      advertised: Option[(String, Int)],
+      roles: Seq[String]
+  ): Unit = {
     val addr = mainNodeAddress.getOrElse("localhost")
-    var localIpAddress = "localhost"
-    if (mainNodeAddress.isDefined) {
-      localIpAddress = getNodeIpAddress
+    val (localIpAddress, port) = advertised.getOrElse {
+      (if (mainNodeAddress.isDefined) getNodeIpAddress else "localhost", 0)
     }
+    val roleList = roles.map(r => "\"" + r + "\"").mkString(", ")
     val workerConfig = ConfigFactory
       .parseString(s"""
         pekko.remote.artery.canonical.hostname = $localIpAddress
-        pekko.remote.artery.canonical.port = 0
+        pekko.remote.artery.canonical.port = $port
         pekko.cluster.seed-nodes = [ "pekko://Amber@$addr:2552" ]
+        pekko.cluster.roles = [ $roleList ]
         """)
       .withFallback(pekkoConfig)
       .resolve()

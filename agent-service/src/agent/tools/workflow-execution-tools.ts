@@ -32,6 +32,7 @@ import {
   type WorkflowFatalError,
   type WorkflowExecutionSummary,
 } from "../../types/execution";
+import type { WorkflowSettings } from "../../types/workflow";
 import { WorkflowSystemMetadata } from "../util/workflow-system-metadata";
 import { DEFAULT_AGENT_SETTINGS } from "../../types/agent";
 import { createLogger } from "../../logger";
@@ -248,20 +249,23 @@ function buildLogicalPlan(workflowState: WorkflowState, opsToViewResult?: string
   };
 }
 
+/** The execution service of the config's computing unit. */
+export function executionEndpointFor(config: Pick<ExecutionConfig, "computingUnitId">): string {
+  // In k8s each computing unit is a separate pod, so the endpoint varies per cuid.
+  return env.EXECUTION_ENDPOINT_TEMPLATE
+    ? env.EXECUTION_ENDPOINT_TEMPLATE.replace("{cuid}", String(config.computingUnitId ?? 0))
+    : getBackendConfig().executionEndpoint;
+}
+
 async function executeWorkflowHttp(
   config: ExecutionConfig,
   logicalPlan: LogicalPlan,
+  settings: WorkflowSettings,
   options: { abortSignal?: AbortSignal } = {}
 ): Promise<WorkflowExecutionSummary> {
-  const backendConfig = getBackendConfig();
-
   const workflowId = config.workflowId;
   const computingUnitId = config.computingUnitId ?? 0;
-
-  // In k8s each computing unit is a separate pod, so the endpoint varies per cuid.
-  const executionEndpoint = env.EXECUTION_ENDPOINT_TEMPLATE
-    ? env.EXECUTION_ENDPOINT_TEMPLATE.replace("{cuid}", String(computingUnitId))
-    : backendConfig.executionEndpoint;
+  const executionEndpoint = executionEndpointFor(config);
 
   const url = `${executionEndpoint}/api/execution/${workflowId}/${computingUnitId}/run`;
 
@@ -278,6 +282,10 @@ async function executeWorkflowHttp(
       opsToReuseResult: [],
     },
     targetOperatorIds: logicalPlan.opsToViewResult || [],
+    workflowSettings: {
+      dataTransferBatchSize: settings.dataTransferBatchSize,
+      operatorSites: settings.operatorSites ?? {},
+    },
     timeoutSeconds,
     maxOperatorResultCharLimit: config.maxOperatorResultCharLimit ?? DEFAULT_AGENT_SETTINGS.maxOperatorResultCharLimit,
     maxOperatorResultCellCharLimit:
@@ -404,9 +412,14 @@ export async function executeOperatorAndFormat(
       }
     }
 
-    const result: WorkflowExecutionSummary = await executeWorkflowHttp(config, logicalPlan, {
-      abortSignal: options.abortSignal,
-    });
+    const result: WorkflowExecutionSummary = await executeWorkflowHttp(
+      config,
+      logicalPlan,
+      workflowState.getSettings(),
+      {
+        abortSignal: options.abortSignal,
+      }
+    );
 
     if (result.state !== WorkflowExecutionState.COMPLETED) {
       const operatorErrors =

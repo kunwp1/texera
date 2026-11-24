@@ -18,6 +18,7 @@
  */
 
 import { ChangeDetectorRef, Component, Input, OnChanges, OnDestroy, OnInit, SimpleChanges } from "@angular/core";
+import { OperatorExecutionSiteComponent } from "../operator-execution-site/operator-execution-site.component";
 import { ExposePropertyWrapperComponent } from "../../../../common/formly/expose-property-wrapper/expose-property-wrapper.component";
 import { FormBindingService } from "../../../service/form-binding/form-binding.service";
 import { ExecuteWorkflowService } from "../../../service/execute-workflow/execute-workflow.service";
@@ -163,6 +164,7 @@ export function conditionalRequiredRules(schema: unknown): Map<string, Condition
   templateUrl: "./operator-property-edit-frame.component.html",
   styleUrls: ["./operator-property-edit-frame.component.scss"],
   imports: [
+    OperatorExecutionSiteComponent,
     NgIf,
     NgFor,
     NgSwitch,

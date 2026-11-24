@@ -264,6 +264,11 @@ libraryDependencies += "io.reactivex.rxjava3" % "rxjava" % "3.1.12"
 // https://mvnrepository.com/artifact/org.postgresql/postgresql
 libraryDependencies += "org.postgresql" % "postgresql" % "42.7.13"
 
+// rents execution-site machines (amber/.../engine/site)
+libraryDependencies += "software.amazon.awssdk" % "ec2" % "2.29.51" excludeAll (
+  ExclusionRule(organization = "io.netty")
+)
+
 // https://mvnrepository.com/artifact/com.typesafe.scala-logging/scala-logging
 libraryDependencies += "com.typesafe.scala-logging" %% "scala-logging" % "3.9.6"
 

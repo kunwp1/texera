@@ -33,6 +33,7 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAg
   COMPLETED,
   FAILED
 }
+import org.apache.texera.amber.engine.site.SiteOrchestrator
 import org.apache.texera.amber.engine.common.AmberRuntime.scheduleRecurringCallThroughActorSystem
 import org.apache.texera.amber.engine.common.Utils.maptoStatusCode
 import org.apache.texera.amber.engine.common.client.AmberClient
@@ -47,6 +48,7 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.WorkflowExecutions
 import org.apache.texera.web.auth.JwtAuth.setupJwtAuth
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.apache.texera.web.resource.{
+  ExecutionSiteResource,
   SyncExecutionResource,
   WebsocketPayloadSizeTuner,
   WorkflowWebsocketResource
@@ -103,6 +105,9 @@ object ComputingUnitMaster {
     val clusterMode = argMap.get(Symbol("cluster")).asInstanceOf[Option[Boolean]].getOrElse(false)
     // start actor system master node
     AmberRuntime.startActorMaster(clusterMode)
+    // Stop machines and close rentals a previous run of this coordinator left behind. In the
+    // background: it calls cloud APIs, which must not hold up the web server.
+    new Thread(() => SiteOrchestrator.reapOrphans(), "site-reaper").start()
     // start web server
     new ComputingUnitMaster().run(
       "server",
@@ -204,6 +209,7 @@ class ComputingUnitMaster extends io.dropwizard.Application[Configuration] with 
 
     environment.jersey.register(classOf[WorkflowExecutionsResource])
     environment.jersey.register(classOf[SyncExecutionResource])
+    environment.jersey.register(classOf[ExecutionSiteResource])
 
     // Route request logs through SLF4J, controlled by TEXERA_SERVICE_LOG_LEVEL.
     // TODO: replace with RequestLoggingFilter.register() from common/auth once Dropwizard is upgraded to 4.x

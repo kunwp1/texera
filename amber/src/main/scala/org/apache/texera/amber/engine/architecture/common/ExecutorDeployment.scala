@@ -21,12 +21,18 @@ package org.apache.texera.amber.engine.architecture.common
 
 import org.apache.pekko.actor.{Address, Deploy}
 import org.apache.pekko.remote.RemoteScope
-import org.apache.texera.amber.core.workflow.{PhysicalOp, PreferCoordinator, RoundRobinPreference}
+import org.apache.texera.amber.core.workflow.{
+  PhysicalOp,
+  PinnedSite,
+  PreferCoordinator,
+  RoundRobinPreference
+}
 import org.apache.texera.amber.engine.architecture.coordinator.execution.OperatorExecution
 import org.apache.texera.amber.engine.architecture.deploysemantics.AddressInfo
 import org.apache.texera.amber.engine.architecture.pythonworker.PythonWorkflowWorker
 import org.apache.texera.amber.engine.architecture.scheduling.config.OperatorConfig
 import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker
+import org.apache.texera.amber.engine.site.ExecutionSites
 import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.{
   FaultToleranceConfig,
   StateRestoreConfig,
@@ -61,6 +67,9 @@ object ExecutorDeployment {
             "Execution failed to start, no available computation nodes"
           )
           workerIndex => addressInfo.allAddresses(workerIndex % addressInfo.allAddresses.length)
+        case PinnedSite(siteKey) =>
+          val siteAddresses = ExecutionSites.awaitAddresses(siteKey)
+          workerIndex => siteAddresses(workerIndex % siteAddresses.length)
       }
 
     operatorConfig.workerConfigs.foreach(workerConfig => {

@@ -25,10 +25,12 @@ import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, Workflow
 import org.apache.texera.amber.core.workflow.WorkflowContext
 import org.apache.texera.amber.engine.architecture.coordinator.{CoordinatorConfig, Workflow}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.EmptyRequest
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState._
 import org.apache.texera.amber.engine.common.Utils
 import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.engine.common.executionruntimestate.ExecutionMetadataStore
+import org.apache.texera.amber.engine.site.SiteOrchestrator
 import org.apache.texera.web.model.websocket.event.{
   TexeraWebSocketEvent,
   WorkflowErrorEvent,
@@ -90,6 +92,19 @@ class WorkflowExecutionService(
   )
 
   workflowContext.workflowSettings = request.workflowSettings
+
+  // Rented execution sites live exactly as long as the run: released however it ends. Observes
+  // the state itself, not the diff stream, which only flows while a websocket client listens
+  // (agent and other sync runs have none).
+  addSubscription(
+    executionStateStore.metadataStore.getStateObservable.subscribe {
+      (state: ExecutionMetadataStore) =>
+        if (isTerminal(state.state)) SiteOrchestrator.release(workflowContext.executionId)
+    }
+  )
+
+  private def isTerminal(state: WorkflowAggregatedState): Boolean =
+    state == COMPLETED || state == FAILED || state == KILLED
   val wsInput = new WebsocketInput(errorHandler)
 
   private def createStateEvent(state: ExecutionMetadataStore): WorkflowStateEvent = {
@@ -124,6 +139,24 @@ class WorkflowExecutionService(
       case err: Throwable =>
         // stop here: `workflow` is still null, so falling through would NPE
         // below and mask the reported compilation error
+        errorHandler(err)
+        return Some(err)
+    }
+
+    // Reserve and start renting the execution sites before the run starts, so an unaffordable
+    // run is refused up front; the machines come up while the first regions execute. Only
+    // operators in this run count: a sub-DAG run must not rent for operators it skips.
+    val runOperatorIds = workflow.logicalPlan.operators.map(_.operatorIdentifier.id).toSet
+    try {
+      SiteOrchestrator.start(
+        workflowContext.executionId,
+        Option(uid).map(_.intValue),
+        workflowContext.workflowSettings.operatorSites.filter {
+          case (opId, _) => runOperatorIds.contains(opId)
+        }
+      )
+    } catch {
+      case err: Throwable =>
         errorHandler(err)
         return Some(err)
     }
@@ -184,6 +217,7 @@ class WorkflowExecutionService(
 
   override def unsubscribeAll(): Unit = {
     super.unsubscribeAll()
+    SiteOrchestrator.release(workflowContext.executionId)
     if (client != null) {
       // runtime created
       client.shutdown()

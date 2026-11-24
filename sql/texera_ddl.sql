@@ -105,6 +105,7 @@ CREATE TYPE default_view_enum AS ENUM ('CANVAS', 'FORM');
 -- Mirrors OutputPort.OutputMode in workflow.proto: a new mode needs a value here, a migration,
 -- and a case in ExecutionResultService.toOutputModeEnum.
 CREATE TYPE output_mode_enum AS ENUM ('SET_SNAPSHOT', 'SET_DELTA', 'SINGLE_SNAPSHOT');
+CREATE TYPE site_rental_status_enum AS ENUM ('RESERVED', 'RUNNING', 'RELEASED');
 
 -- ============================================
 -- 5. Create tables
@@ -730,6 +731,30 @@ CREATE TABLE IF NOT EXISTS user_jupyter
     created_at   TIMESTAMPTZ  NOT NULL DEFAULT now(),
     FOREIGN KEY (uid) REFERENCES "user"(uid) ON DELETE CASCADE
 );
+
+-- One rented execution-site machine. The spend ledger: a rental is reserved at its worst
+-- case (price x max hours) before the machine starts, and charged its actual time when it is
+-- released. Caps compare against reserved_usd for open rentals and charged_usd for closed ones.
+CREATE TABLE IF NOT EXISTS site_rental
+(
+    rid                SERIAL PRIMARY KEY,
+    site_key           VARCHAR(256)  NOT NULL UNIQUE,
+    uid                INT           DEFAULT NULL,
+    eid                BIGINT        NOT NULL,
+    profile            VARCHAR(128)  NOT NULL,
+    provider           VARCHAR(32)   NOT NULL,
+    machine_id         VARCHAR(128)  DEFAULT NULL,
+    price_per_hour_usd NUMERIC(12, 6) NOT NULL,
+    reserved_usd       NUMERIC(12, 6) NOT NULL,
+    charged_usd        NUMERIC(12, 6) DEFAULT NULL,
+    status             site_rental_status_enum NOT NULL DEFAULT 'RESERVED',
+    reserved_at        TIMESTAMPTZ   NOT NULL DEFAULT now(),
+    launched_at        TIMESTAMPTZ   DEFAULT NULL,
+    released_at        TIMESTAMPTZ   DEFAULT NULL,
+    FOREIGN KEY (uid) REFERENCES "user"(uid) ON DELETE SET NULL
+);
+
+CREATE INDEX idx_site_rental_uid ON site_rental (uid);
 
 -- START Fulltext search index creation (DO NOT EDIT THIS LINE)
 CREATE EXTENSION IF NOT EXISTS pgroonga;

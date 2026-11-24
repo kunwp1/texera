@@ -106,6 +106,9 @@ export interface CommentBox {
 
 export interface WorkflowSettings {
   readonly dataTransferBatchSize: number;
+  // Operator ID -> execution site (a rented machine) the operator runs on. Operators not
+  // listed run on the default computing unit.
+  readonly operatorSites?: Readonly<Record<string, string>>;
 }
 
 export interface WorkflowContent {

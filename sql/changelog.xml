@@ -174,6 +174,11 @@
         <sqlFile path="sql/updates/52.sql"/>
     </changeSet>
 
+    <!-- Spend ledger for execution sites (rented machines that run chosen operators) -->
+    <changeSet id="53" author="kunwp1">
+        <sqlFile path="sql/updates/53.sql"/>
+    </changeSet>
+
     <!-- example changeSet
     <changeSet id="1" author="author">
         <sqlFile path="sql/updates/1.sql"/>

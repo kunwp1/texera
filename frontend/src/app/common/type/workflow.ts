@@ -28,6 +28,9 @@ export enum ExecutionMode {
 export interface WorkflowSettings {
   dataTransferBatchSize: number;
   executionMode: ExecutionMode;
+  // Operator ID -> execution site (a rented CPU/GPU machine) the operator runs on. Operators not
+  // listed run on the workflow's computing unit.
+  operatorSites?: Record<string, string>;
 }
 
 /**

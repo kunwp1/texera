@@ -35,8 +35,16 @@ object ComputingUnitWorker {
         case Nil => map
         case "--serverAddr" :: value :: tail =>
           nextOption(map ++ Map(Symbol("serverAddr") -> value), tail)
+        // Execution-site nodes: the address the coordinator dials this node at, and the
+        // site role that reserves this node for the operators sent to it.
+        case "--advertisedHost" :: value :: tail =>
+          nextOption(map ++ Map(Symbol("advertisedHost") -> value), tail)
+        case "--advertisedPort" :: value :: tail =>
+          nextOption(map ++ Map(Symbol("advertisedPort") -> value.toInt), tail)
+        case "--role" :: value :: tail =>
+          nextOption(map ++ Map(Symbol("role") -> value), tail)
         case option :: tail =>
-          throw new InvalidArgumentException("unknown command-line arg")
+          throw new InvalidArgumentException(s"unknown command-line arg: $option")
       }
     }
 
@@ -46,8 +54,17 @@ object ComputingUnitWorker {
   def main(args: Array[String]): Unit = {
     val argMap = parseArgs(args)
 
+    val advertised = for {
+      host <- argMap.get(Symbol("advertisedHost")).map(_.asInstanceOf[String])
+      port <- argMap.get(Symbol("advertisedPort")).map(_.asInstanceOf[Int])
+    } yield (host, port)
+
     // start actor system worker node
-    AmberRuntime.startActorWorker(argMap.get(Symbol("serverAddr")).asInstanceOf[Option[String]])
+    AmberRuntime.startActorWorker(
+      argMap.get(Symbol("serverAddr")).asInstanceOf[Option[String]],
+      advertised,
+      argMap.get(Symbol("role")).map(_.asInstanceOf[String]).toSeq
+    )
   }
 
 }

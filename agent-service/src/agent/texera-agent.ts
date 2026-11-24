@@ -47,6 +47,12 @@ import {
   TOOL_NAME_EXECUTE_OPERATOR,
   type ExecutionConfig,
 } from "./tools/workflow-execution-tools";
+import {
+  createListExecutionSitesTool,
+  createSetOperatorExecutionSiteTool,
+  TOOL_NAME_LIST_EXECUTION_SITES,
+  TOOL_NAME_SET_OPERATOR_EXECUTION_SITE,
+} from "./tools/execution-site-tools";
 import { assembleContext } from "./util/context-utils";
 import { compileWorkflowAsync, type WorkflowCompilationResponse } from "../api/compile-api";
 import { createLogger } from "../logger";
@@ -238,6 +244,11 @@ export class TexeraAgent {
     };
 
     if (getExecutionConfig) {
+      tools[TOOL_NAME_LIST_EXECUTION_SITES] = createListExecutionSitesTool(this.workflowState, getExecutionConfig);
+      tools[TOOL_NAME_SET_OPERATOR_EXECUTION_SITE] = createSetOperatorExecutionSiteTool(
+        this.workflowState,
+        getExecutionConfig
+      );
       tools[TOOL_NAME_EXECUTE_OPERATOR] = createExecuteOperatorTool(
         this.workflowState,
         getExecutionConfig,

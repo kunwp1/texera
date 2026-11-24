@@ -25,5 +25,9 @@ case class WorkflowSettings(
     dataTransferBatchSize: Int = 400,
     executionMode: ExecutionMode =
       ExecutionMode.valueOf(GuiConfig.guiWorkflowWorkspaceDefaultExecutionMode),
-    outputPortsNeedingStorage: Set[GlobalPortIdentity] = Set.empty
+    outputPortsNeedingStorage: Set[GlobalPortIdentity] = Set.empty,
+    // Logical operator id -> name of the execution-site profile its workers run on.
+    // Operators not listed run where they always did. Placement never changes results, so
+    // it lives here rather than in operator properties, and does not touch result-cache keys.
+    operatorSites: Map[String, String] = Map.empty
 )

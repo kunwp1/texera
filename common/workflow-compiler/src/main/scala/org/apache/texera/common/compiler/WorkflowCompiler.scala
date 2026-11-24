@@ -41,7 +41,9 @@ import org.apache.texera.amber.core.workflow.{
   GlobalPortIdentity,
   PhysicalLink,
   PhysicalPlan,
+  PinnedSite,
   PortIdentity,
+  PreferCoordinator,
   WorkflowContext
 }
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.COMPILATION_ERROR
@@ -249,6 +251,23 @@ class WorkflowCompiler(
 ) extends LazyLogging {
 
   /**
+    * Sends every physical op of `logicalOpId` to its execution site, when the workflow settings
+    * name one. An op that must run on the coordinator (a file scan reading local files) cannot
+    * move, so asking for it is a compilation error rather than a silent no-op.
+    */
+  private def pinToSite(logicalOpId: OperatorIdentity, subPlan: PhysicalPlan): PhysicalPlan =
+    context.workflowSettings.operatorSites.get(logicalOpId.id) match {
+      case None => subPlan
+      case Some(profile) =>
+        if (subPlan.operators.exists(_.locationPreference.contains(PreferCoordinator)))
+          throw new IllegalArgumentException(
+            s"This operator must run on the main node, so it cannot run on execution site '$profile'"
+          )
+        val pinned = Some(PinnedSite(PinnedSite.keyFor(profile, context.executionId)))
+        subPlan.copy(operators = subPlan.operators.map(_.withLocationPreference(pinned)))
+    }
+
+  /**
     * Expands the logical plan to a physical plan.
     * @return the expanded physical plan and a set of output ports that need storage
     */
@@ -275,7 +294,10 @@ class WorkflowCompiler(
           }
         // Before the physical plan: the descriptor serializes its sidecar into its descString.
         normalizeStateReferences(logicalOp, logicalPlan).foreach(report)
-        val subPlan = logicalOp.getPhysicalPlan(context.workflowId, context.executionId)
+        val subPlan = pinToSite(
+          logicalOpId,
+          logicalOp.getPhysicalPlan(context.workflowId, context.executionId)
+        )
         // Before the code-generation check below: the first error per operator is reported, and
         // code generated from a placeholder may fail on it with a less specific message.
         unbindableStateReferences(logicalOp, subPlan).foreach(report)
