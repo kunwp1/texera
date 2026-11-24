@@ -196,8 +196,8 @@ class Ec2SiteProvider(settings: Ec2Settings) extends SiteProvider with LazyLoggi
   ): String = {
     val passEnv = env.keys.toSeq.sorted.flatMap(k => Seq("-e", k)).mkString(" ")
     val gpus = if (profile.gpu) "--gpus all" else ""
-    val mounts = Seq("bin", "lib", "conf", "src/main/python", "src/main/resources")
-      .map(d => s"-v $BundleDir/$d:/texera/amber/$d:ro")
+    val mounts = SiteNodeBundle.NodeDirs
+      .map(d => s"-v $BundleDir/$d:${SiteNodeBundle.NodeRoot}/$d:ro")
       .mkString(" ")
     // The engine build and the image arrive in the background after boot; wait for both
     // (up to 15 minutes) rather than fail a run whose machine is merely still downloading.

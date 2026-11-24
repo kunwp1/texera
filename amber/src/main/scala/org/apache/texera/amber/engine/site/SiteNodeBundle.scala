@@ -25,13 +25,15 @@ import software.amazon.awssdk.core.sync.RequestBody
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.s3.S3Client
 import software.amazon.awssdk.services.s3.model.{
+  S3Exception,
   GetObjectRequest,
   HeadObjectRequest,
-  NoSuchKeyException,
   PutObjectRequest
 }
 import software.amazon.awssdk.services.s3.presigner.S3Presigner
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest
+
+import org.apache.commons.io.FileUtils
 
 import java.net.URI
 import java.nio.file.{Files, Path, Paths}
@@ -56,14 +58,12 @@ final case class SiteNodeBundle(distDir: Path, amberHome: Path) extends LazyLogg
 
   /** Host path -> path inside the node, for a node that can mount this host's files. */
   def mounts: Seq[(Path, String)] =
-    Seq(
-      distDir.resolve("bin") -> "/texera/amber/bin",
-      distDir.resolve("lib") -> "/texera/amber/lib",
-      // JVM flags (--add-opens) the launcher reads; without them Kryo cannot read lambdas.
-      distDir.resolve("conf") -> "/texera/amber/conf",
-      amberHome.resolve("src/main/python") -> "/texera/amber/src/main/python",
-      amberHome.resolve("src/main/resources") -> "/texera/amber/src/main/resources"
-    ).filter { case (host, _) => Files.isDirectory(host) }
+    SiteNodeBundle.NodeDirs
+      .map { dir =>
+        val base = if (dir.startsWith("src/")) amberHome else distDir
+        base.resolve(dir) -> s"${SiteNodeBundle.NodeRoot}/$dir"
+      }
+      .filter { case (host, _) => Files.isDirectory(host) }
 
   /**
     * A digest of every file's path, size and modification time: cheap to compute over hundreds
@@ -73,8 +73,8 @@ final case class SiteNodeBundle(distDir: Path, amberHome: Path) extends LazyLogg
     val digest = MessageDigest.getInstance("SHA-256")
     mounts.foreach {
       case (root, target) =>
-        Files
-          .walk(root)
+        val walk = Files.walk(root)
+        try walk
           .iterator()
           .asScala
           .filter(p => Files.isRegularFile(p) && !p.toString.contains("__pycache__"))
@@ -84,19 +84,19 @@ final case class SiteNodeBundle(distDir: Path, amberHome: Path) extends LazyLogg
             val stamp = s"$target/${root.relativize(file)}:${Files.size(file)}:" +
               Files.getLastModifiedTime(file).toMillis
             digest.update(stamp.getBytes("UTF-8"))
-          }
+          } finally walk.close()
     }
     digest.digest().take(12).map("%02x".format(_)).mkString
   }
+
+  // The last URL handed out, and until when it stays valid; reused while it has a while left.
+  private var published: Option[(String, java.time.Instant)] = None
 
   /**
     * Uploads the bundle as a tar.gz under `s3Uri` (once per content hash) and returns a URL a
     * node can download it from for the next `validFor`, without credentials of its own. The
     * archive unpacks to the layout the node expects under /texera/amber.
     */
-  // The last URL handed out, and until when it stays valid; reused while it has a while left.
-  private var published: Option[(String, java.time.Instant)] = None
-
   def publish(s3Uri: String, region: String, validFor: Duration): String =
     synchronized {
       // Serialized: rentals starting together share one upload and one URL.
@@ -118,11 +118,7 @@ final case class SiteNodeBundle(distDir: Path, amberHome: Path) extends LazyLogg
     try {
       val exists =
         try { s3.headObject(HeadObjectRequest.builder().bucket(bucket).key(key).build()); true }
-        catch {
-          case _: NoSuchKeyException => false;
-          case e: software.amazon.awssdk.services.s3.model.S3Exception if e.statusCode() == 404 =>
-            false
-        }
+        catch { case e: S3Exception if e.statusCode() == 404 => false }
       if (!exists) {
         val archive = writeArchive()
         try {
@@ -154,19 +150,25 @@ final case class SiteNodeBundle(distDir: Path, amberHome: Path) extends LazyLogg
     try {
       mounts.foreach {
         case (host, target) =>
-          val dest = staging.resolve(target.stripPrefix("/texera/amber/"))
-          Files.createDirectories(dest.getParent)
-          if (Seq("cp", "-R", host.toString, dest.toString).! != 0)
-            throw new IllegalStateException(s"could not stage $host")
+          FileUtils.copyDirectory(
+            host.toFile,
+            staging.resolve(target.stripPrefix(SiteNodeBundle.NodeRoot + "/")).toFile
+          )
       }
       if (Seq("tar", "-czf", archive.toString, "-C", staging.toString, ".").! != 0)
         throw new IllegalStateException("could not archive the node bundle")
       archive
-    } finally Seq("rm", "-rf", staging.toString).!
+    } finally FileUtils.deleteDirectory(staging.toFile)
   }
 }
 
 object SiteNodeBundle {
+
+  // Where the engine lives inside a node, and the directories of it a node is given: the
+  // distribution's launcher, jars and JVM flags (--add-opens, without which Kryo cannot read
+  // lambdas), and the Python worker sources and resources from the engine's home.
+  val NodeRoot = "/texera/amber"
+  val NodeDirs: Seq[String] = Seq("bin", "lib", "conf", "src/main/python", "src/main/resources")
 
   /** The configured distribution, or the newest one built under this engine's target/. */
   def locate(configuredDir: String): SiteNodeBundle = {

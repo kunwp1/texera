@@ -29,13 +29,8 @@ import org.apache.texera.common.config.ApplicationConfig
 import org.apache.texera.amber.core.virtualidentity.ActorVirtualIdentity
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.EXECUTION_FAILURE
 import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
-import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
-import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
-  COMPLETED,
-  FAILED,
-  KILLED
-}
-import org.apache.texera.amber.engine.common.AmberLogging
+import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.FAILED
+import org.apache.texera.amber.engine.common.{AmberLogging, Utils}
 import org.apache.texera.amber.engine.site.{ExecutionSites, SiteOrchestrator}
 import org.apache.texera.amber.error.ErrorUtils.getStackTraceWithAllCauses
 import org.apache.texera.web.SessionState
@@ -105,9 +100,6 @@ class ClusterListener extends Actor with AmberLogging {
     }
   }
 
-  private def isTerminal(state: WorkflowAggregatedState): Boolean =
-    state == COMPLETED || state == FAILED || state == KILLED
-
   private def updateClusterStatus(evt: MemberEvent): Unit = {
     evt match {
       case MemberUp(member) =>
@@ -137,7 +129,7 @@ class ClusterListener extends Actor with AmberLogging {
           WorkflowService.getAllWorkflowServices
             .flatMap(workflow => Option(workflow.executionService.getValue))
             .filterNot(service =>
-              isTerminal(service.executionStateStore.metadataStore.getState.state)
+              Utils.isTerminalState(service.executionStateStore.metadataStore.getState.state)
             )
             .filter(service =>
               lease.forall(SiteOrchestrator.ownsSite(service.workflowContext.executionId, _))

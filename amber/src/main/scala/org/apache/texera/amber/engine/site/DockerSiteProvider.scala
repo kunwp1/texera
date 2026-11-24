@@ -92,7 +92,7 @@ class DockerSiteProvider(cli: String, image: String, bundle: () => SiteNodeBundl
        |""".stripMargin
 
   override def release(machineId: String): Unit = {
-    val exit = (Seq(cli, "rm", "-f", machineId)).!(ProcessLogger(_ => ()))
+    val exit = Seq(cli, "rm", "-f", machineId).!(ProcessLogger(_ => ()))
     if (exit != 0) logger.debug(s"docker rm -f $machineId exited with $exit (already gone)")
   }
 

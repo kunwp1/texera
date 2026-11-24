@@ -114,7 +114,6 @@ class SpendLedger(dsl: () => DSLContext, perUserCapUsd: Double, globalCapUsd: Do
     )
       .getOrElse(JBigDecimal.ZERO)
 
-  /** The machine is up and billing from now. */
   /**
     * A machine is about to be requested: it may bill from now. Recorded before the request, so
     * a coordinator that dies while the machine starts still leaves the rental charged for its

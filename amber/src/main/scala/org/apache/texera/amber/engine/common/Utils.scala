@@ -115,6 +115,15 @@ object Utils extends LazyLogging {
     path.toRealPath().endsWith(AMBER_HOME_FOLDER_NAME)
   }
 
+  /** Whether an execution in this state has ended and will not run again. */
+  def isTerminalState(state: WorkflowAggregatedState): Boolean =
+    state match {
+      case WorkflowAggregatedState.COMPLETED | WorkflowAggregatedState.FAILED |
+          WorkflowAggregatedState.KILLED | WorkflowAggregatedState.TERMINATED =>
+        true
+      case _ => false
+    }
+
   def aggregatedStateToString(state: WorkflowAggregatedState): String = {
     state match {
       case WorkflowAggregatedState.UNINITIALIZED => "Uninitialized"

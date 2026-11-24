@@ -25,7 +25,6 @@ import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, Workflow
 import org.apache.texera.amber.core.workflow.WorkflowContext
 import org.apache.texera.amber.engine.architecture.coordinator.{CoordinatorConfig, Workflow}
 import org.apache.texera.amber.engine.architecture.rpc.controlcommands.EmptyRequest
-import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState._
 import org.apache.texera.amber.engine.common.Utils
 import org.apache.texera.amber.engine.common.client.AmberClient
@@ -99,12 +98,11 @@ class WorkflowExecutionService(
   addSubscription(
     executionStateStore.metadataStore.getStateObservable.subscribe {
       (state: ExecutionMetadataStore) =>
-        if (isTerminal(state.state)) SiteOrchestrator.release(workflowContext.executionId)
+        if (Utils.isTerminalState(state.state))
+          SiteOrchestrator.release(workflowContext.executionId)
     }
   )
 
-  private def isTerminal(state: WorkflowAggregatedState): Boolean =
-    state == COMPLETED || state == FAILED || state == KILLED
   val wsInput = new WebsocketInput(errorHandler)
 
   private def createStateEvent(state: ExecutionMetadataStore): WorkflowStateEvent = {

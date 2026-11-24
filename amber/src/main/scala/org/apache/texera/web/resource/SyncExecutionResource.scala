@@ -55,6 +55,7 @@ import org.apache.texera.dao.SqlServer
 import org.apache.texera.dao.jooq.generated.Tables.OPERATOR_EXECUTIONS
 import org.apache.texera.common.compiler.model.LogicalPlanPojo
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
+import org.apache.texera.amber.engine.common.Utils
 import org.apache.texera.common.compiler.model.LogicalLink
 import org.apache.texera.web.service.WorkflowService
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
@@ -235,7 +236,7 @@ class SyncExecutionResource extends LazyLogging {
       }
 
       val terminationReason: TerminationReason =
-        if (isTerminalState(currentState.state)) {
+        if (Utils.isTerminalState(currentState.state)) {
           TerminalStateReached(currentState)
         } else if (hasConsoleError(currentConsoleState)) {
           ConsoleErrorDetected(currentConsoleState)
@@ -244,7 +245,7 @@ class SyncExecutionResource extends LazyLogging {
         } else {
           val terminalStateObservable: Observable[TerminationReason] =
             executionService.executionStateStore.metadataStore.getStateObservable
-              .filter((state: ExecutionMetadataStore) => isTerminalState(state.state))
+              .filter((state: ExecutionMetadataStore) => Utils.isTerminalState(state.state))
               .map[TerminationReason](state => TerminalStateReached(state))
 
           val consoleErrorObservable: Observable[TerminationReason] =
@@ -837,13 +838,6 @@ class SyncExecutionResource extends LazyLogging {
         .fetchOneInto(classOf[String])
     ).filter(uri => uri != null && uri.nonEmpty)
       .map(s => URI.create(s))
-  }
-
-  private def isTerminalState(state: WorkflowAggregatedState): Boolean = {
-    state match {
-      case COMPLETED | FAILED | KILLED | TERMINATED => true
-      case _                                        => false
-    }
   }
 
   private def isCausedByTimeout(error: Throwable): Boolean = {

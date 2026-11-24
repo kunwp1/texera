@@ -151,6 +151,12 @@ object SiteOrchestrator extends LazyLogging {
     }
   })
 
+  private def requireEnabled(): Unit =
+    if (!SiteConfig.enabled)
+      throw new IllegalStateException(
+        "this workflow asks for execution sites, but they are not enabled on this deployment"
+      )
+
   /**
     * Resolves each operator's requirement to the cheapest profile that satisfies it. Real cloud
     * providers are preferred: the docker test provider is considered only when no other is
@@ -158,10 +164,7 @@ object SiteOrchestrator extends LazyLogging {
     */
   def resolveRequirements(requirements: Map[String, SiteRequirement]): Map[String, String] = {
     if (requirements.isEmpty) return Map.empty
-    if (!SiteConfig.enabled)
-      throw new IllegalStateException(
-        "this workflow asks for execution sites, but they are not enabled on this deployment"
-      )
+    requireEnabled()
     val rentable = providers.keySet
     val usable = if (rentable.exists(_ != "docker")) rentable - "docker" else rentable
     requirements.map {
@@ -201,10 +204,7 @@ object SiteOrchestrator extends LazyLogging {
       operatorSites: Map[String, String]
   ): Unit = {
     if (operatorSites.isEmpty) return
-    if (!SiteConfig.enabled)
-      throw new IllegalStateException(
-        "this workflow asks for execution sites, but they are not enabled on this deployment"
-      )
+    requireEnabled()
     val requested = operatorSites.values.toSeq.distinct.map { name =>
       SiteConfig
         .profile(name)
@@ -446,11 +446,15 @@ object SiteOrchestrator extends LazyLogging {
   }
 
   /** Stops the machine, retrying with backoff; false if it could not be stopped. */
-  private def releaseWithRetry(provider: SiteProvider, machineId: String): Boolean =
+  private def releaseWithRetry(
+      provider: SiteProvider,
+      machineId: String,
+      attempts: Int = 5
+  ): Boolean =
     try {
       RetryUtil.withBackoff(
         s"stop $machineId",
-        maxAttempts = 5,
+        maxAttempts = attempts,
         initialDelayMillis = 4000,
         onRetry = attempt => logger.warn(attempt.message)
       )(provider.release(machineId))
@@ -482,10 +486,7 @@ object SiteOrchestrator extends LazyLogging {
   sys.addShutdownHook {
     leases.values.foreach { lease =>
       val machine = lease.synchronized(lease.machine)
-      val stopped = machine.forall { m =>
-        try { lease.provider.release(m.machineId); true }
-        catch { case NonFatal(_) => false }
-      }
+      val stopped = machine.forall(m => releaseWithRetry(lease.provider, m.machineId, attempts = 1))
       if (stopped) quietly(s"settling ${lease.leaseKey} at shutdown")(ledger.settle(lease.leaseKey))
     }
   }
