@@ -61,7 +61,7 @@ class SpendLedgerSpec extends AnyFlatSpec with BeforeAndAfterAll with MockTexera
   "SpendLedger" should "count an open rental at its worst case" in {
     val ledger = freshLedger(perUser = 100, global = 100)
     val uid = newUser()
-    ledger.reserve(key(), Some(uid), 1, profile)
+    ledger.reserve(key(), "me", Some(uid), 1, profile)
     assert(ledger.spent(Some(uid)) == 6.0)
     assert(ledger.spent(None) == 6.0)
   }
@@ -69,17 +69,18 @@ class SpendLedgerSpec extends AnyFlatSpec with BeforeAndAfterAll with MockTexera
   it should "refuse a rental whose worst case passes the user's cap, and record nothing" in {
     val ledger = freshLedger(perUser = 10, global = 100)
     val uid = newUser()
-    ledger.reserve(key(), Some(uid), 1, profile)
-    val refused = intercept[SpendCapExceededException](ledger.reserve(key(), Some(uid), 2, profile))
+    ledger.reserve(key(), "me", Some(uid), 1, profile)
+    val refused =
+      intercept[SpendCapExceededException](ledger.reserve(key(), "me", Some(uid), 2, profile))
     assert(refused.scope == "your" && refused.spentUsd == 6.0 && refused.askedUsd == 6.0)
-    assert(ledger.openRentals().size == 1)
+    assert(ledger.openRentals("me").size == 1)
   }
 
   it should "hold every user to the deployment's cap" in {
     val ledger = freshLedger(perUser = 100, global = 10)
-    ledger.reserve(key(), Some(newUser()), 1, profile)
+    ledger.reserve(key(), "me", Some(newUser()), 1, profile)
     val refused =
-      intercept[SpendCapExceededException](ledger.reserve(key(), Some(newUser()), 2, profile))
+      intercept[SpendCapExceededException](ledger.reserve(key(), "me", Some(newUser()), 2, profile))
     assert(refused.scope == "this deployment's")
   }
 
@@ -88,7 +89,7 @@ class SpendLedgerSpec extends AnyFlatSpec with BeforeAndAfterAll with MockTexera
     val start = OffsetDateTime.parse("2026-11-24T10:00:00Z")
     val (short, half, overlong) = (key(), key(), key())
     Seq(short, half, overlong).foreach { k =>
-      ledger.reserve(k, None, 1, profile)
+      ledger.reserve(k, "me", None, 1, profile)
       ledger.launched(k, "m-" + k, start)
     }
     assert(ledger.settle(short, start.plusSeconds(10)).contains(0.1)) // one-minute minimum
@@ -100,11 +101,20 @@ class SpendLedgerSpec extends AnyFlatSpec with BeforeAndAfterAll with MockTexera
   it should "charge nothing for a rental whose machine never started, and settle only once" in {
     val ledger = freshLedger(perUser = 100, global = 100)
     val k = key()
-    ledger.reserve(k, None, 1, profile)
+    ledger.reserve(k, "me", None, 1, profile)
     assert(ledger.settle(k).contains(0.0))
     assert(ledger.settle(k).isEmpty)
     assert(ledger.spent(None) == 0.0)
-    assert(ledger.openRentals().isEmpty)
+    assert(ledger.openRentals("me").isEmpty)
+  }
+
+  it should "list open rentals only to the coordinator that opened them" in {
+    val ledger = freshLedger(perUser = 100, global = 100)
+    val (mine, theirs) = (key(), key())
+    ledger.reserve(mine, "me", None, 1, profile)
+    ledger.reserve(theirs, "another-coordinator", None, 2, profile)
+    assert(ledger.openRentals("me").map(_.siteKey) == Seq(mine))
+    assert(ledger.openRentals("another-coordinator").map(_.siteKey) == Seq(theirs))
   }
 
   it should "let only one of two simultaneous rentals through when only one fits" in {
@@ -118,7 +128,7 @@ class SpendLedgerSpec extends AnyFlatSpec with BeforeAndAfterAll with MockTexera
             .fill(2)(new Callable[Try[Unit]] {
               override def call(): Try[Unit] = {
                 barrier.await()
-                Try(ledger.reserve(key(), None, 1, profile))
+                Try(ledger.reserve(key(), "me", None, 1, profile))
               }
             })
             .asJava

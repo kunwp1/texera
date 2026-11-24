@@ -33,7 +33,8 @@ case class ExecutionSiteOption(
     description: String,
     gpu: Boolean,
     pricePerHourUsd: Double,
-    maxHours: Double
+    maxHours: Double,
+    architecture: String
 )
 
 case class ExecutionSiteMenu(
@@ -60,7 +61,14 @@ class ExecutionSiteResource {
     ExecutionSiteMenu(
       enabled = true,
       SiteOrchestrator.profiles.map(p =>
-        ExecutionSiteOption(p.name, p.description, p.gpu, p.pricePerHourUsd, p.maxHours)
+        ExecutionSiteOption(
+          p.name,
+          p.description,
+          p.gpu,
+          p.pricePerHourUsd,
+          p.maxHours,
+          p.architecture
+        )
       ),
       math.max(0, SiteConfig.spendCapPerUserUsd - spent)
     )

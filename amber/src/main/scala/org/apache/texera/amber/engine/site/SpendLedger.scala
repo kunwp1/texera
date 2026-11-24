@@ -62,7 +62,13 @@ class SpendLedger(dsl: () => DSLContext, perUserCapUsd: Double, globalCapUsd: Do
       .when(SITE_RENTAL.STATUS.eq(SiteRentalStatusEnum.RELEASED), SITE_RENTAL.CHARGED_USD)
       .otherwise(SITE_RENTAL.RESERVED_USD)
 
-  def reserve(siteKey: String, uid: Option[Int], eid: Long, profile: SiteProfile): Unit = {
+  def reserve(
+      siteKey: String,
+      owner: String,
+      uid: Option[Int],
+      eid: Long,
+      profile: SiteProfile
+  ): Unit = {
     val asked = usd(profile.worstCaseUsd)
     dsl().transaction { configuration =>
       val tx = DSL.using(configuration)
@@ -73,6 +79,7 @@ class SpendLedger(dsl: () => DSLContext, perUserCapUsd: Double, globalCapUsd: Do
       check(tx, "this deployment's", globalCapUsd, DSL.trueCondition(), asked)
       tx.insertInto(SITE_RENTAL)
         .set(SITE_RENTAL.SITE_KEY, siteKey)
+        .set(SITE_RENTAL.OWNER, owner)
         .set(SITE_RENTAL.UID, uid.map(Int.box).orNull)
         .set(SITE_RENTAL.EID, Long.box(eid))
         .set(SITE_RENTAL.PROFILE, profile.name)
@@ -157,11 +164,12 @@ class SpendLedger(dsl: () => DSLContext, perUserCapUsd: Double, globalCapUsd: Do
       }
     }
 
-  def openRentals(): Seq[OpenRental] = {
+  /** Rentals `owner` (a coordinator) opened and has not closed. */
+  def openRentals(owner: String): Seq[OpenRental] = {
     import scala.jdk.CollectionConverters._
     dsl()
       .selectFrom(SITE_RENTAL)
-      .where(SITE_RENTAL.STATUS.ne(SiteRentalStatusEnum.RELEASED))
+      .where(SITE_RENTAL.STATUS.ne(SiteRentalStatusEnum.RELEASED).and(SITE_RENTAL.OWNER.eq(owner)))
       .fetch()
       .asScala
       .map(r => OpenRental(r.getSiteKey, r.getProvider, Option(r.getMachineId)))

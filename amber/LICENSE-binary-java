@@ -531,6 +531,7 @@ Scala/Java jars:
   - software.amazon.awssdk.checksums-2.29.51.jar
   - software.amazon.awssdk.checksums-spi-2.29.51.jar
   - software.amazon.awssdk.crt-core-2.29.51.jar
+  - software.amazon.awssdk.ec2-2.29.51.jar
   - software.amazon.awssdk.endpoints-spi-2.29.51.jar
   - software.amazon.awssdk.http-auth-2.29.51.jar
   - software.amazon.awssdk.http-auth-aws-2.29.51.jar

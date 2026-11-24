@@ -32,6 +32,11 @@
   }
 }
 
+// The machine descriptions are long; let the dropdown be wider than the property panel.
+::ng-deep .execution-site-dropdown {
+  min-width: 520px !important;
+}
+
 .execution-site-note {
   margin: 0;
   font-size: 12px;

@@ -20,7 +20,12 @@
 package org.apache.texera.amber.engine.site
 
 import com.typesafe.scalalogging.LazyLogging
-import org.apache.texera.amber.engine.site.SiteProvider.{OwnerTag, exportLines, shellQuote}
+import org.apache.texera.amber.engine.site.SiteProvider.{
+  CoordinatorTag,
+  OwnerTag,
+  exportLines,
+  shellQuote
+}
 import org.apache.texera.common.config.SiteProfile
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.ec2.Ec2Client
@@ -40,6 +45,8 @@ import scala.jdk.CollectionConverters._
 final case class Ec2Settings(
     region: String,
     amiId: String,
+    // Machine image for Arm (Graviton) profiles; the node images are multi-arch.
+    armAmiId: String,
     subnetId: String,
     securityGroupId: String,
     sshUser: String,
@@ -70,12 +77,13 @@ class Ec2SiteProvider(settings: Ec2Settings) extends SiteProvider with LazyLoggi
   override def provision(request: ProvisionRequest): SiteMachine = {
     val tags = (settings.tags ++ Map(
       OwnerTag -> request.siteKey,
+      CoordinatorTag -> request.owner,
       "Name" -> s"texera-site-${request.siteKey}"
     )).map { case (k, v) => Tag.builder().key(k).value(v).build() }.asJavaCollection
 
     val launch = RunInstancesRequest
       .builder()
-      .imageId(settings.amiId)
+      .imageId(if (request.profile.architecture == "arm64") settings.armAmiId else settings.amiId)
       .instanceType(request.profile.instanceType)
       .minCount(1)
       .maxCount(1)
@@ -118,7 +126,10 @@ class Ec2SiteProvider(settings: Ec2Settings) extends SiteProvider with LazyLoggi
     try SiteMachine(instanceId, awaitPublicIp(instanceId), 22, settings.sshUser, sudo = "sudo")
     catch {
       case e: Throwable =>
-        release(instanceId)
+        // Keep the original error: a failing terminate must not hide why the start failed. The
+        // instance still ends itself at the lifetime cap, and the reaper finds it by its tags.
+        try release(instanceId)
+        catch { case releaseError: Throwable => e.addSuppressed(releaseError) }
         throw e
     }
   }
@@ -210,13 +221,13 @@ class Ec2SiteProvider(settings: Ec2Settings) extends SiteProvider with LazyLoggi
       case e: Ec2Exception if e.awsErrorDetails().errorCode() == "InvalidInstanceID.NotFound" => ()
     }
 
-  override def listOwned(): Seq[OwnedMachine] =
+  override def listOwned(owner: String): Seq[OwnedMachine] =
     ec2
       .describeInstancesPaginator(
         DescribeInstancesRequest
           .builder()
           .filters(
-            Filter.builder().name("tag-key").values(OwnerTag).build(),
+            Filter.builder().name(s"tag:$CoordinatorTag").values(owner).build(),
             Filter.builder().name("instance-state-name").values("pending", "running").build()
           )
           .build()

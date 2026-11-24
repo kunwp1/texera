@@ -105,9 +105,6 @@ object ComputingUnitMaster {
     val clusterMode = argMap.get(Symbol("cluster")).asInstanceOf[Option[Boolean]].getOrElse(false)
     // start actor system master node
     AmberRuntime.startActorMaster(clusterMode)
-    // Stop machines and close rentals a previous run of this coordinator left behind. In the
-    // background: it calls cloud APIs, which must not hold up the web server.
-    new Thread(() => SiteOrchestrator.reapOrphans(), "site-reaper").start()
     // start web server
     new ComputingUnitMaster().run(
       "server",
@@ -152,6 +149,11 @@ class ComputingUnitMaster extends io.dropwizard.Application[Configuration] with 
       StorageConfig.jdbcUsername,
       StorageConfig.jdbcPassword
     )
+
+    // Stop machines and close rentals a previous run of this coordinator left behind. Here, once
+    // the ledger is reachable and before the server accepts any run, so no run of this process
+    // can be mistaken for an orphan.
+    SiteOrchestrator.reapOrphans()
 
     environment.jersey.setUrlPattern("/api/*")
 

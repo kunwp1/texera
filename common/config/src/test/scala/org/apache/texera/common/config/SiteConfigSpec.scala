@@ -40,7 +40,9 @@ class SiteConfigSpec extends AnyFlatSpec {
         s"${p.name} has unknown provider ${p.provider}"
       )
     }
-    assert(SiteConfig.profile("gpu-small").exists(_.gpu))
+    assert(SiteConfig.profile("g5.xlarge").exists(_.gpu))
+    assert(SiteConfig.profile("c7i.4xlarge").exists(p => !p.gpu && p.instanceType == "c7i.4xlarge"))
+    assert(SiteConfig.profile("local-docker").exists(_.provider == "docker"))
     assert(SiteConfig.profile("no-such-site").isEmpty)
   }
 

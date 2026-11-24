@@ -26,10 +26,41 @@ import { executionEndpointFor, type ExecutionConfig } from "./workflow-execution
 export const TOOL_NAME_LIST_EXECUTION_SITES = "listExecutionSites";
 export const TOOL_NAME_SET_OPERATOR_EXECUTION_SITE = "setOperatorExecutionSite";
 
+interface ExecutionSite {
+  name: string;
+  description: string;
+  gpu: boolean;
+  pricePerHourUsd: number;
+  maxHours: number;
+  architecture: string;
+}
+
 interface ExecutionSiteMenu {
   enabled: boolean;
-  sites: { name: string; description: string; gpu: boolean; pricePerHourUsd: number; maxHours: number }[];
+  sites: ExecutionSite[];
   remainingBudgetUsd: number;
+}
+
+/** Narrows the menu, which can list every machine type a cloud offers (well over a thousand). */
+export interface SiteFilter {
+  query?: string;
+  gpuOnly?: boolean;
+  maxPricePerHourUsd?: number;
+  offset?: number;
+  limit?: number;
+}
+
+const DEFAULT_LIMIT = 40;
+
+/** Sites matching the filter (all words of `query`, case-insensitively, in name or description). */
+export function filterSites(sites: ExecutionSite[], filter: SiteFilter): ExecutionSite[] {
+  const words = (filter.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  return sites.filter(
+    s =>
+      (!filter.gpuOnly || s.gpu) &&
+      (filter.maxPricePerHourUsd === undefined || s.pricePerHourUsd <= filter.maxPricePerHourUsd) &&
+      words.every(w => `${s.name} ${s.description}`.toLowerCase().includes(w))
+  );
 }
 
 async function fetchMenu(config: ExecutionConfig): Promise<ExecutionSiteMenu> {
@@ -42,9 +73,12 @@ async function fetchMenu(config: ExecutionConfig): Promise<ExecutionSiteMenu> {
   return (await response.json()) as ExecutionSiteMenu;
 }
 
-function formatMenu(menu: ExecutionSiteMenu, workflowState: WorkflowState): string {
+function formatMenu(menu: ExecutionSiteMenu, workflowState: WorkflowState, filter: SiteFilter): string {
   if (!menu.enabled) return "Execution sites are not enabled on this deployment.";
-  const lines = menu.sites.map(
+  const matching = filterSites(menu.sites, filter);
+  const offset = Math.max(0, filter.offset ?? 0);
+  const page = matching.slice(offset, offset + Math.max(1, filter.limit ?? DEFAULT_LIMIT));
+  const lines = page.map(
     s =>
       `- ${s.name}: ${s.description}; $${s.pricePerHourUsd.toFixed(3)}/hour, ` +
       `at most ${s.maxHours} hour(s) per run (reserved up front: $${(s.pricePerHourUsd * s.maxHours).toFixed(2)})`
@@ -52,8 +86,14 @@ function formatMenu(menu: ExecutionSiteMenu, workflowState: WorkflowState): stri
   const assigned = Object.entries(workflowState.getSettings().operatorSites ?? {}).map(
     ([op, site]) => `- ${op} -> ${site}`
   );
+  const shown =
+    page.length === 0
+      ? `No execution site matches (of ${menu.sites.length} in all).`
+      : `Showing ${offset + 1}-${offset + page.length} of ${matching.length} matching ` +
+        `(of ${menu.sites.length} in all); use offset to see more, or query/gpuOnly/maxPricePerHourUsd to narrow.`;
   return [
     "Execution sites (rented machines an operator can run on; the rest of the workflow stays where it is):",
+    shown,
     ...lines,
     `Remaining budget: $${menu.remainingBudgetUsd.toFixed(2)}`,
     assigned.length ? "Currently assigned:" : "No operator is assigned to an execution site.",
@@ -67,11 +107,21 @@ export function createListExecutionSitesTool(workflowState: WorkflowState, getCo
     description:
       "List the execution sites: rented cloud machines (CPU or GPU) that individual operators can run on " +
       "instead of the default computing unit, with their hourly prices and your remaining budget. " +
-      "A machine is rented when a run that uses it starts, and released when the run ends.",
-    inputSchema: z.object({}),
-    execute: async () => {
+      "A machine is rented when a run that uses it starts, and released when the run ends. " +
+      "The menu can be long, so results are paged and can be filtered.",
+    inputSchema: z.object({
+      query: z
+        .string()
+        .optional()
+        .describe('Words that must all appear in the site name or description, e.g. "A100", "g5", "Arm".'),
+      gpuOnly: z.boolean().optional().describe("Only machines with an NVIDIA GPU the site can use."),
+      maxPricePerHourUsd: z.number().optional().describe("Only machines at or below this hourly price."),
+      offset: z.number().int().min(0).optional().describe("Skip this many matching sites (for paging)."),
+      limit: z.number().int().min(1).max(200).optional().describe(`How many to show (default ${DEFAULT_LIMIT}).`),
+    }),
+    execute: async (filter: SiteFilter) => {
       try {
-        return createToolResult(formatMenu(await fetchMenu(getConfig()), workflowState));
+        return createToolResult(formatMenu(await fetchMenu(getConfig()), workflowState, filter));
       } catch (error: any) {
         return createErrorResult(error.message || String(error));
       }

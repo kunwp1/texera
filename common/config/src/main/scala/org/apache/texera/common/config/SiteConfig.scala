@@ -30,7 +30,9 @@ final case class SiteProfile(
     description: String,
     pricePerHourUsd: Double,
     maxHours: Double,
-    gpu: Boolean
+    gpu: Boolean,
+    // "x86_64" or "arm64": which machine image and node image build the machine boots.
+    architecture: String = "x86_64"
 ) {
   // The ledger reserves this before renting; the machine cannot bill longer than max-hours.
   def worstCaseUsd: Double = pricePerHourUsd * maxHours
@@ -43,6 +45,7 @@ object SiteConfig {
   val enabled: Boolean = conf.getBoolean("enabled")
   val connector: String = conf.getString("connector")
   val masterHostname: String = conf.getString("master-hostname")
+  val owner: String = conf.getString("owner")
   val joinTimeoutSeconds: Int = conf.getInt("join-timeout-seconds")
   val spendCapPerUserUsd: Double = conf.getDouble("spend-cap-usd.per-user")
   val spendCapGlobalUsd: Double = conf.getDouble("spend-cap-usd.global")
@@ -57,6 +60,7 @@ object SiteConfig {
 
   val ec2Region: String = conf.getString("ec2.region")
   val ec2AmiId: String = conf.getString("ec2.ami-id")
+  val ec2ArmAmiId: String = conf.getString("ec2.arm-ami-id")
   val ec2SubnetId: String = conf.getString("ec2.subnet-id")
   val ec2SecurityGroupId: String = conf.getString("ec2.security-group-id")
   val ec2SshUser: String = conf.getString("ec2.ssh-user")
@@ -74,7 +78,8 @@ object SiteConfig {
         description = p.getString("description"),
         pricePerHourUsd = p.getDouble("price-per-hour-usd"),
         maxHours = p.getDouble("max-hours"),
-        gpu = p.getBoolean("gpu")
+        gpu = p.getBoolean("gpu"),
+        architecture = if (p.hasPath("architecture")) p.getString("architecture") else "x86_64"
       )
     )
     .toSeq

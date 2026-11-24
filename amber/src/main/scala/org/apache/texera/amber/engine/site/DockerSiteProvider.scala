@@ -20,7 +20,12 @@
 package org.apache.texera.amber.engine.site
 
 import com.typesafe.scalalogging.LazyLogging
-import org.apache.texera.amber.engine.site.SiteProvider.{OwnerTag, exportLines, shellQuote}
+import org.apache.texera.amber.engine.site.SiteProvider.{
+  CoordinatorTag,
+  OwnerTag,
+  exportLines,
+  shellQuote
+}
 import org.apache.texera.common.config.SiteProfile
 
 import java.nio.charset.StandardCharsets
@@ -60,6 +65,7 @@ class DockerSiteProvider(cli: String, image: String, bundle: () => SiteNodeBundl
       }
       docker(
         Seq("run", "-d", "--rm", "--name", name, "--label", s"$OwnerTag=${request.siteKey}") ++
+          Seq("--label", s"$CoordinatorTag=${request.owner}") ++
           // NET_ADMIN: the connector adds loopback aliases for the endpoints it mirrors.
           Seq("--cap-add", "NET_ADMIN", "-p", "127.0.0.1::22", "--env-file", envFile.toString) ++
           mounts :+ image
@@ -90,12 +96,12 @@ class DockerSiteProvider(cli: String, image: String, bundle: () => SiteNodeBundl
     if (exit != 0) logger.debug(s"docker rm -f $machineId exited with $exit (already gone)")
   }
 
-  override def listOwned(): Seq[OwnedMachine] =
+  override def listOwned(owner: String): Seq[OwnedMachine] =
     docker(
       Seq(
         "ps",
         "--filter",
-        s"label=$OwnerTag",
+        s"label=$CoordinatorTag=$owner",
         "--format",
         s"""{{.Names}}\t{{.Label "$OwnerTag"}}"""
       )

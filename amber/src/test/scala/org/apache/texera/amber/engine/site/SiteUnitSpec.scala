@@ -176,6 +176,7 @@ class SiteUnitSpec extends AnyFlatSpec {
       Ec2Settings(
         "us-west-2",
         "ami-1",
+        "ami-arm-1",
         "subnet-1",
         "sg-1",
         "ubuntu",
@@ -192,7 +193,9 @@ class SiteUnitSpec extends AnyFlatSpec {
     Files.write(keys.directory.resolve("client.pub"), "ssh-ed25519 AAAA client".getBytes)
     Files.write(keys.directory.resolve("host"), "PRIVATE".getBytes)
     val script =
-      ec2.userData(ProvisionRequest("gpu-small@1", gpuProfile, keys, 3600.seconds, "tailscale up"))
+      ec2.userData(
+        ProvisionRequest("gpu-small@1", "coord-a", gpuProfile, keys, 3600.seconds, "tailscale up")
+      )
     val cap = script.indexOf("( sleep 3600 && shutdown -h now ) &")
     assert(cap > 0)
     Seq("install -d", "systemctl restart", "tailscale up", "curl", "docker pull").foreach { step =>

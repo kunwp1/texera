@@ -20,9 +20,32 @@
 import { Component, Input, OnChanges } from "@angular/core";
 import { AsyncPipe, DecimalPipe, NgFor, NgIf } from "@angular/common";
 import { FormsModule } from "@angular/forms";
-import { NzOptionComponent, NzSelectComponent } from "ng-zorro-antd/select";
-import { ExecutionSiteMenu, ExecutionSiteService } from "../../../service/execution-site/execution-site.service";
-import { Observable } from "rxjs";
+import { NzOptionComponent, NzOptionGroupComponent, NzSelectComponent } from "ng-zorro-antd/select";
+import {
+  ExecutionSiteMenu,
+  ExecutionSiteOption,
+  ExecutionSiteService,
+} from "../../../service/execution-site/execution-site.service";
+import { Observable, map } from "rxjs";
+
+/** Sites of one machine family (the part of the name before the dot, e.g. "g5"). */
+interface SiteGroup {
+  label: string;
+  sites: ExecutionSiteOption[];
+}
+
+/** Groups sites by family, keeping the order the deployment lists them in. */
+export function groupSites(sites: ExecutionSiteOption[]): SiteGroup[] {
+  const groups = new Map<string, ExecutionSiteOption[]>();
+  for (const site of sites) {
+    const family = site.name.includes(".") ? site.name.split(".")[0] : "other";
+    groups.set(family, [...(groups.get(family) ?? []), site]);
+  }
+  return [...groups.entries()].map(([family, members]) => ({
+    label: `${family} — ${members.some(s => s.gpu) ? "GPU" : "CPU"}`,
+    sites: members,
+  }));
+}
 
 /**
  * "Run on" picker for one operator: the workflow's computing unit, or one of the deployment's
@@ -32,17 +55,26 @@ import { Observable } from "rxjs";
   selector: "texera-operator-execution-site",
   templateUrl: "./operator-execution-site.component.html",
   styleUrls: ["./operator-execution-site.component.scss"],
-  imports: [NgIf, NgFor, AsyncPipe, DecimalPipe, FormsModule, NzSelectComponent, NzOptionComponent],
+  imports: [
+    NgIf,
+    NgFor,
+    AsyncPipe,
+    DecimalPipe,
+    FormsModule,
+    NzSelectComponent,
+    NzOptionComponent,
+    NzOptionGroupComponent,
+  ],
 })
 export class OperatorExecutionSiteComponent implements OnChanges {
   @Input() operatorId?: string;
 
-  readonly menu$: Observable<ExecutionSiteMenu>;
+  readonly menu$: Observable<ExecutionSiteMenu & { groups: SiteGroup[] }>;
   // nz-select cannot hold undefined as an option value, so the computing unit is "".
   selected = "";
 
   constructor(private executionSiteService: ExecutionSiteService) {
-    this.menu$ = executionSiteService.getMenu();
+    this.menu$ = executionSiteService.getMenu().pipe(map(menu => ({ ...menu, groups: groupSites(menu.sites) })));
   }
 
   ngOnChanges(): void {

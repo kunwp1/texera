@@ -61,6 +61,14 @@ object SiteOrchestrator extends LazyLogging {
 
   private val sitesByExecution = TrieMap.empty[ExecutionIdentity, Seq[ActiveSite]]
 
+  /**
+    * Which coordinator rented a machine or rental. Many coordinators (one per computing unit)
+    * can share a ledger and a cloud account; each reaps only what it rented itself.
+    */
+  lazy val owner: String =
+    if (SiteConfig.owner.nonEmpty) SiteConfig.owner
+    else java.net.InetAddress.getLocalHost.getHostName
+
   private lazy val ledger =
     new SpendLedger(
       () => SqlServer.getInstance().createDSLContext(),
@@ -72,12 +80,19 @@ object SiteOrchestrator extends LazyLogging {
 
   private lazy val bundle: SiteNodeBundle = SiteNodeBundle.locate(SiteConfig.nodeBundleDir)
 
+  // EC2 is offered only once its network is configured, so an unconfigured deployment never
+  // calls a cloud API (not even to reap) with whatever credentials its host happens to have.
+  private def ec2Configured: Boolean =
+    SiteConfig.ec2SubnetId.nonEmpty && SiteConfig.ec2SecurityGroupId.nonEmpty
+
   private lazy val providers: Map[String, SiteProvider] = Map(
-    "docker" -> new DockerSiteProvider(SiteConfig.dockerCli, SiteConfig.nodeImage, () => bundle),
+    "docker" -> new DockerSiteProvider(SiteConfig.dockerCli, SiteConfig.nodeImage, () => bundle)
+  ) ++ Option.when(ec2Configured)(
     "ec2" -> new Ec2SiteProvider(
       Ec2Settings(
         region = SiteConfig.ec2Region,
         amiId = SiteConfig.ec2AmiId,
+        armAmiId = SiteConfig.ec2ArmAmiId,
         subnetId = SiteConfig.ec2SubnetId,
         securityGroupId = SiteConfig.ec2SecurityGroupId,
         sshUser = SiteConfig.ec2SshUser,
@@ -142,11 +157,14 @@ object SiteOrchestrator extends LazyLogging {
       val provider = providers.getOrElse(
         profile.provider,
         throw new IllegalArgumentException(
-          s"site '${profile.name}' uses unknown provider '${profile.provider}'"
+          if (profile.provider == "ec2")
+            s"site '${profile.name}' needs the ec2 provider, which this deployment has not " +
+              "configured (site.ec2.subnet-id and site.ec2.security-group-id)"
+          else s"site '${profile.name}' uses unknown provider '${profile.provider}'"
         )
       )
       val siteKey = PinnedSite.keyFor(profile.name, executionId)
-      ledger.reserve(siteKey, uid, executionId.id, profile)
+      ledger.reserve(siteKey, owner, uid, executionId.id, profile)
       sites += new ActiveSite(siteKey, profile, provider)
     } catch {
       case NonFatal(e) =>
@@ -170,15 +188,17 @@ object SiteOrchestrator extends LazyLogging {
       val machine = site.provider.provision(
         ProvisionRequest(
           site.siteKey,
+          owner,
           site.profile,
           keys,
           (site.profile.maxHours * 3600).toLong.seconds,
           connector.bootScript(site.siteKey)
         )
       )
+      // Recorded before anything else can fail, so a failure below still stops this machine.
+      site.synchronized(site.machine = Some(machine))
       ledger.launched(site.siteKey, machine.machineId, launchedAt)
       val stillWanted = site.synchronized {
-        site.machine = Some(machine)
         site.launchedAt = Some(launchedAt)
         site.provisioning = false
         !site.released
@@ -237,8 +257,10 @@ object SiteOrchestrator extends LazyLogging {
     }
     leaveCluster(site.siteKey)
     node.foreach(n => quietly(s"closing the session to ${site.siteKey}")(n.close()))
-    machine.foreach(m => quietly(s"releasing ${m.machineId}")(site.provider.release(m.machineId)))
-    if (settle) {
+    // A machine that could not be stopped keeps billing, so its rental stays open at its
+    // reservation (which still bounds it); the next startup's reaper retries the release.
+    val stopped = machine.forall(m => releaseWithRetry(site.provider, m.machineId))
+    if (settle && stopped) {
       keys.foreach(_.delete())
       ledger.settle(site.siteKey).foreach { charged =>
         logger.info(f"execution site ${site.siteKey} released, charged $$$charged%.4f")
@@ -249,6 +271,22 @@ object SiteOrchestrator extends LazyLogging {
       }
     }
   }
+
+  private def releaseWithRetry(provider: SiteProvider, machineId: String): Boolean =
+    (0 until 5).exists { attempt =>
+      if (attempt > 0) Thread.sleep(2000L << attempt)
+      try { provider.release(machineId); true }
+      catch {
+        case NonFatal(e) =>
+          logger.warn(s"releasing $machineId failed (attempt ${attempt + 1} of 5)", e)
+          false
+      }
+    } || {
+      logger.error(
+        s"could not stop $machineId; its rental stays open and it ends itself at its lifetime cap"
+      )
+      false
+    }
 
   /**
     * Asks the site's node to leave the cluster and waits (briefly) until it has, so that stopping
@@ -267,26 +305,35 @@ object SiteOrchestrator extends LazyLogging {
     }
 
   /**
-    * Stops machines and closes rentals left behind by a coordinator that died mid-run. Call
-    * once at startup, before any execution starts.
+    * Stops the machines and closes the rentals this coordinator left behind when it died
+    * mid-run. Call once at startup, before the coordinator accepts any run: it treats everything
+    * of its own that is still open as orphaned. A rental is closed only once its machine is known
+    * to be gone, so a machine that cannot be stopped stays counted at its reservation.
     */
   def reapOrphans(): Unit = {
     if (!SiteConfig.enabled) return
-    val active = sitesByExecution.values.flatten.map(_.siteKey).toSet
-    providers.values.foreach { provider =>
-      quietly("listing machines to reap") {
-        provider.listOwned().filterNot(m => active.contains(m.siteKey)).foreach { orphan =>
-          logger.warn(
-            s"reaping orphaned execution-site machine ${orphan.machineId} (${orphan.siteKey})"
-          )
-          provider.release(orphan.machineId)
-        }
+    val stillRunning = providers.values.toSeq.flatMap { provider =>
+      try provider.listOwned(owner).filterNot { orphan =>
+        logger
+          .warn(s"reaping orphaned execution-site machine ${orphan.machineId} (${orphan.siteKey})")
+        releaseWithRetry(provider, orphan.machineId)
+      } catch {
+        case NonFatal(e) =>
+          // Could not even look: keep every open rental of this provider counted.
+          logger.warn(s"could not list ${provider.getClass.getSimpleName} machines to reap", e)
+          ledger.openRentals(owner).filter(_.provider == providerName(provider)).map { r =>
+            OwnedMachine(r.machineId.getOrElse(""), r.siteKey)
+          }
       }
     }
-    ledger.openRentals().filterNot(r => active.contains(r.siteKey)).foreach { rental =>
+    val keepOpen = stillRunning.map(_.siteKey).toSet
+    ledger.openRentals(owner).filterNot(r => keepOpen.contains(r.siteKey)).foreach { rental =>
       ledger.settle(rental.siteKey)
     }
   }
+
+  private def providerName(provider: SiteProvider): String =
+    providers.collectFirst { case (name, p) if p eq provider => name }.getOrElse("")
 
   private def quietly(what: String)(action: => Unit): Unit =
     try action

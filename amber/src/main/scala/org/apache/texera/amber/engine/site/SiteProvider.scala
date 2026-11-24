@@ -46,6 +46,7 @@ final case class SiteMachine(
   */
 final case class ProvisionRequest(
     siteKey: String,
+    owner: String,
     profile: SiteProfile,
     keys: SiteKeys,
     maxLifetime: FiniteDuration,
@@ -79,13 +80,18 @@ trait SiteProvider {
   /** Stops the machine. Idempotent; a machine that is already gone is not an error. */
   def release(machineId: String): Unit
 
-  /** Machines this provider started that are still running, for reaping orphans at startup. */
-  def listOwned(): Seq[OwnedMachine]
+  /**
+    * Machines this provider started for `owner` (a coordinator, see [[SiteOrchestrator.owner]])
+    * that are still running, for reaping orphans at startup.
+    */
+  def listOwned(owner: String): Seq[OwnedMachine]
 }
 
 object SiteProvider {
-  // Label/tag every provider puts on its machines, valued with the site key.
+  // Labels/tags every provider puts on its machines: the site key, and the coordinator that
+  // rented it, so a coordinator reaps only its own machines.
   val OwnerTag = "texera-site"
+  val CoordinatorTag = "texera-site-coordinator"
 
   /** Single-quotes `value` for a POSIX shell. */
   def shellQuote(value: String): String = "'" + value.replace("'", "'\"'\"'") + "'"

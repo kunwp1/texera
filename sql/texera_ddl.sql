@@ -739,6 +739,7 @@ CREATE TABLE IF NOT EXISTS site_rental
 (
     rid                SERIAL PRIMARY KEY,
     site_key           VARCHAR(256)  NOT NULL UNIQUE,
+    owner              VARCHAR(256)  NOT NULL,
     uid                INT           DEFAULT NULL,
     eid                BIGINT        NOT NULL,
     profile            VARCHAR(128)  NOT NULL,

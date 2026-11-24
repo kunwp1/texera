@@ -20,12 +20,15 @@
 package org.apache.texera.amber.engine.site
 
 import com.typesafe.scalalogging.LazyLogging
+import org.apache.pekko.cluster.Cluster
+import org.apache.texera.amber.engine.common.AmberRuntime
 import org.apache.texera.common.config.{SiteConfig, SiteProfile}
 
 import java.io.{BufferedReader, InputStreamReader}
 import java.net.{InetAddress, InetSocketAddress, ServerSocket}
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Paths}
+import scala.collection.concurrent.TrieMap
 import scala.collection.mutable
 import scala.concurrent.duration._
 import scala.util.Try
@@ -148,8 +151,12 @@ private[site] object Ssh extends LazyLogging {
       siteKey: String,
       onExit: String => Unit
   ): RunningNode = {
+    val control = Seq("-o", "ControlMaster=yes", "-o", s"ControlPath=${controlPath(keys)}")
     val process = new ProcessBuilder(
-      (baseCommand(machine, keys) ++ Seq("-o", "ExitOnForwardFailure=yes") ++ options ++ Seq(
+      (baseCommand(machine, keys) ++ control ++ Seq(
+        "-o",
+        "ExitOnForwardFailure=yes"
+      ) ++ options ++ Seq(
         s"${machine.sshUser}@${machine.sshHost}",
         s"${machine.sudo} bash -s".trim
       )): _*
@@ -179,6 +186,35 @@ private[site] object Ssh extends LazyLogging {
       process.destroy()
       if (!process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) process.destroyForcibly()
     }
+  }
+
+  /** Where a session's control socket lives; other commands ride on that session through it. */
+  def controlPath(keys: SiteKeys): String = keys.directory.resolve("cm").toString
+
+  /**
+    * Adds a remote forward to a running session (`ssh -O forward`), so the node can reach
+    * `127.0.0.1:port` on this machine. Waits for the session's control socket first.
+    */
+  def addRemoteForward(
+      machine: SiteMachine,
+      keys: SiteKeys,
+      port: Int,
+      deadline: Deadline
+  ): Unit = {
+    val socket = Paths.get(controlPath(keys))
+    while (!Files.exists(socket) && deadline.hasTimeLeft()) Thread.sleep(200)
+    val exit = new ProcessBuilder(
+      "ssh",
+      "-S",
+      socket.toString,
+      "-O",
+      "forward",
+      "-R",
+      s"127.0.0.1:$port:127.0.0.1:$port",
+      s"${machine.sshUser}@${machine.sshHost}"
+    ).redirectErrorStream(true).start().waitFor()
+    if (exit != 0)
+      throw new IllegalStateException(s"could not forward port $port to ${machine.machineId}")
   }
 
   /** A port that is free on this machine's loopback right now. */
@@ -212,6 +248,30 @@ private[site] object Ssh extends LazyLogging {
 class SshTunnelConnector extends SiteConnector with LazyLogging {
 
   override def bootScript(siteKey: String): String = ""
+
+  /** A node reached through this connector, as the other site nodes need to reach it. */
+  private final case class Peer(machine: SiteMachine, keys: SiteKeys, nodePort: Int)
+
+  // Cluster membership is full-mesh: site nodes gossip with each other, not only with the
+  // coordinator. Each node advertises 127.0.0.1 at its own port, so every pair of nodes is
+  // connected through the coordinator: each session forwards every other node's port.
+  private val peers = TrieMap.empty[String, Peer]
+
+  /**
+    * Plain worker nodes would have to reach the node too, and nothing connects them; such
+    * deployments need the tailscale connector.
+    */
+  private def requireNoOtherWorkers(): Unit = {
+    val cluster = Cluster(AmberRuntime.actorSystem)
+    val others = cluster.state.members.filter { m =>
+      m.address != cluster.selfAddress && ExecutionSites.siteKeyOfRoles(m.roles).isEmpty
+    }
+    if (others.nonEmpty)
+      throw new IllegalStateException(
+        s"the ssh site connector supports a coordinator without worker nodes, but this cluster " +
+          s"has ${others.size}; use the tailscale connector (site.connector) instead"
+      )
+  }
 
   private[site] def plan(endpoints: Seq[Endpoint]): (Seq[Mirror], Seq[String]) = {
     val aliasOf = mutable.LinkedHashMap.empty[String, String]
@@ -248,11 +308,13 @@ class SshTunnelConnector extends SiteConnector with LazyLogging {
       deadline: Deadline,
       onExit: String => Unit
   ): RunningNode = {
+    requireNoOtherWorkers()
     val (mirrors, setup) = plan(spec.endpoints)
     // Aliases must exist before the session that binds forwards on them starts.
     Ssh.runUntilReady(machine, keys, ("set -e" +: setup :+ "true").mkString("\n"), deadline)
 
-    val nodePort = Ssh.freeLocalPort(avoid = spec.endpoints.map(_.port).toSet)
+    val nodePort =
+      Ssh.freeLocalPort(avoid = spec.endpoints.map(_.port).toSet ++ peers.values.map(_.nodePort))
     val forwards =
       Seq("-L", s"127.0.0.1:$nodePort:127.0.0.1:$nodePort") ++
         mirrors.flatMap(m =>
@@ -262,7 +324,20 @@ class SshTunnelConnector extends SiteConnector with LazyLogging {
     val command =
       provider.nodeCommand(machine, profile, env, spec.engineArgs("127.0.0.1", nodePort))
     logger.info(s"starting site ${spec.siteKey} on ${machine.machineId}, node port $nodePort")
-    Ssh.startSession(machine, keys, forwards, command, spec.siteKey, onExit)
+    val session = Ssh.startSession(machine, keys, forwards, command, spec.siteKey, onExit)
+    try peers.values.foreach { other =>
+      Ssh.addRemoteForward(machine, keys, other.nodePort, deadline)
+      Ssh.addRemoteForward(other.machine, other.keys, nodePort, deadline)
+    } catch {
+      case e: Throwable =>
+        session.close()
+        throw e
+    }
+    peers.put(spec.siteKey, Peer(machine, keys, nodePort))
+    () => {
+      peers.remove(spec.siteKey)
+      session.close()
+    }
   }
 }
 
@@ -278,7 +353,13 @@ class TailscaleConnector(masterHostname: String, authKeyFile: String)
 
   private val NodePort = 25520
 
-  override def bootScript(siteKey: String): String = {
+  // Only installs tailscale. The auth key never goes into boot data, which code running on the
+  // machine can read back from the instance metadata service; start() sends it over SSH.
+  override def bootScript(siteKey: String): String =
+    "command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh\n"
+
+  /** Joins the tailnet, passing the key through a root-only file that is deleted right after. */
+  private def joinScript(siteKey: String): String = {
     require(
       authKeyFile.nonEmpty,
       "site.tailscale.auth-key-file is required for the tailscale connector"
@@ -289,9 +370,14 @@ class TailscaleConnector(masterHostname: String, authKeyFile: String)
         StandardCharsets.UTF_8
       ).trim
     val hostname = "texera-site-" + siteKey.toLowerCase.replaceAll("[^a-z0-9-]", "-")
-    s"""command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh
-       |tailscale up --authkey=${SiteProvider.shellQuote(authKey)} --hostname=${SiteProvider
-      .shellQuote(hostname)}
+    s"""until command -v tailscale >/dev/null; do sleep 2; done
+       |umask 077
+       |key=$$(mktemp)
+       |printf '%s' ${SiteProvider.shellQuote(authKey)} > "$$key"
+       |tailscale up --auth-key="file:$$key" --hostname=${SiteProvider.shellQuote(hostname)}
+       |rc=$$?
+       |shred -u "$$key" 2>/dev/null || unlink "$$key"
+       |exit $$rc
        |""".stripMargin
   }
 
@@ -309,7 +395,7 @@ class TailscaleConnector(masterHostname: String, authKeyFile: String)
       s"the tailscale connector needs the coordinator advertised at its tailnet address " +
         s"(site.master-hostname), but it is at ${spec.coordinator.host}"
     )
-    // The boot script may still be joining the tailnet; wait until the node has an address.
+    Ssh.runUntilReady(machine, keys, joinScript(spec.siteKey), deadline)
     var nodeIp = ""
     while (nodeIp.isEmpty && deadline.hasTimeLeft()) {
       nodeIp = Ssh

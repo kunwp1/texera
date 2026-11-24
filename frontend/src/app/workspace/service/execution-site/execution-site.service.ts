@@ -30,6 +30,7 @@ export interface ExecutionSiteOption {
   gpu: boolean;
   pricePerHourUsd: number;
   maxHours: number;
+  architecture: string;
 }
 
 export interface ExecutionSiteMenu {

@@ -25,15 +25,22 @@
     <nz-select
       id="execution-site-select"
       nzSize="small"
+      nzShowSearch
+      nzDropdownClassName="execution-site-dropdown"
+      nzPlaceHolder="Search a machine, e.g. g5 or A100"
       [(ngModel)]="selected"
       (ngModelChange)="onChange($event)">
       <nz-option
         nzValue=""
         nzLabel="Computing unit (default)"></nz-option>
-      <nz-option
-        *ngFor="let site of menu.sites"
-        [nzValue]="site.name"
-        [nzLabel]="site.name + ' — ' + site.description + ' — $' + (site.pricePerHourUsd | number: '1.2-3') + '/h'"></nz-option>
+      <nz-option-group
+        *ngFor="let group of menu.groups"
+        [nzLabel]="group.label">
+        <nz-option
+          *ngFor="let site of group.sites"
+          [nzValue]="site.name"
+          [nzLabel]="site.name + ' — ' + site.description + ' — $' + (site.pricePerHourUsd | number: '1.2-3') + '/h'"></nz-option>
+      </nz-option-group>
     </nz-select>
     <p
       *ngIf="selected"
