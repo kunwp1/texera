@@ -104,9 +104,6 @@ object AmberRuntime extends LazyLogging {
 
   def pekkoConfig: Config = PekkoConfig.pekkoConfig
 
-  def startActorWorker(mainNodeAddress: Option[String]): Unit =
-    startActorWorker(mainNodeAddress, advertised = None, roles = Seq.empty)
-
   /**
     * @param advertised the host and port this node tells the cluster to dial it at, when the
     *                   default (its public IP, any port) is not how the coordinator reaches it,
@@ -116,8 +113,8 @@ object AmberRuntime extends LazyLogging {
     */
   def startActorWorker(
       mainNodeAddress: Option[String],
-      advertised: Option[(String, Int)],
-      roles: Seq[String]
+      advertised: Option[(String, Int)] = None,
+      roles: Seq[String] = Seq.empty
   ): Unit = {
     val addr = mainNodeAddress.getOrElse("localhost")
     val (localIpAddress, port) = advertised.getOrElse {

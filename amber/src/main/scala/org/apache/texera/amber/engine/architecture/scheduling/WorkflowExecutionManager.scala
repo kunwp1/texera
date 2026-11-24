@@ -68,7 +68,7 @@ class WorkflowExecutionManager(
   // sites have joined, without ever blocking the coordinator on a booting machine.
   @transient private lazy val siteScheduling = new SiteScheduling(
     SiteOrchestrator.startRenting,
-    SiteOrchestrator.releaseSite,
+    SiteOrchestrator.retire,
     SiteConfig.perRegionRental
   )
 

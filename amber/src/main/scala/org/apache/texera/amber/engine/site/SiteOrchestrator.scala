@@ -359,18 +359,16 @@ object SiteOrchestrator extends LazyLogging {
       if (start) pool.submit(new Runnable { override def run(): Unit = bringUp(site) })
     }
 
-  /** Lets go of one site whose regions have all finished, before the execution ends. */
-  def releaseSite(siteKey: String): Unit = retire(siteKey)
-
   /** Lets go of every site of the execution. Idempotent. */
   def release(executionId: ExecutionIdentity): Unit =
     sitesByExecution.remove(executionId).foreach(_.foreach(retire))
 
   /**
-    * The execution is done with the site: keep its machine warm for a later execution when that
-    * is enabled and worthwhile, otherwise stop it.
+    * The execution is done with the site (its last region finished, or the execution ended):
+    * keep its machine warm for a later execution when that is enabled and worthwhile, otherwise
+    * stop it.
     */
-  private def retire(siteKey: String): Unit =
+  def retire(siteKey: String): Unit =
     leaseOfSite.remove(siteKey).foreach { lease =>
       ExecutionSites.unalias(siteKey)
       if (worthKeeping(lease)) park(lease) else end(lease)

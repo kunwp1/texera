@@ -31,6 +31,7 @@ import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
   EmptyRequest
 }
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.{
+  WorkflowAggregatedState,
   EmptyReturn,
   WorkerMetricsResponse
 }
@@ -84,7 +85,18 @@ trait PauseHandler {
         val stats = cp.workflowExecution.getAllRegionExecutionsStats
         sendToClient(ExecutionStatsUpdate(stats))
         sendToClient(RuntimeStatisticsPersist(stats))
-        sendToClient(ExecutionStateUpdate(cp.workflowExecution.getState))
+        // Between levels (one held back for its execution sites, say) every started region has
+        // completed, so the aggregate reads COMPLETED although levels remain: report PAUSED.
+        val state = cp.workflowExecution.getState
+        sendToClient(
+          ExecutionStateUpdate(
+            if (
+              state == WorkflowAggregatedState.COMPLETED && cp.workflowScheduler.hasPendingRegions
+            )
+              WorkflowAggregatedState.PAUSED
+            else state
+          )
+        )
         logger.info(s"workflow paused")
       }
     EmptyReturn()

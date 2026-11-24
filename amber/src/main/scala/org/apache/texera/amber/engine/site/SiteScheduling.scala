@@ -24,7 +24,9 @@ import org.apache.texera.amber.engine.architecture.scheduling.{Region, Schedule}
 
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.concurrent.ExecutionContext.Implicits.global
+import scala.collection.mutable
 import scala.concurrent.Future
+import scala.util.Success
 
 /**
   * How the region scheduler meets execution sites: which sites a level needs, when to start
@@ -42,7 +44,8 @@ class SiteScheduling(
 ) {
 
   private val waiting = new AtomicBoolean(false)
-  private val released = scala.collection.mutable.Set.empty[String]
+  // Touched only from the coordinator's thread, by releaseFinished.
+  private val released = mutable.Set.empty[String]
 
   /** Sites the operators of these regions are pinned to. */
   def sitesOf(regions: Iterable[Region]): Set[String] =
@@ -71,7 +74,7 @@ class SiteScheduling(
     if (waiting.compareAndSet(false, true)) {
       val joins = siteKeys.toSeq
         .flatMap(ExecutionSites.joinedFuture)
-        .map(_.transform(outcome => scala.util.Success(outcome)))
+        .map(_.transform(outcome => Success(outcome)))
       Future.sequence(joins).foreach { _ =>
         waiting.set(false)
         retry()
