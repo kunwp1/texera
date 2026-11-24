@@ -487,7 +487,9 @@ object SiteOrchestrator extends LazyLogging {
   // including warm machines, which exist to outlive runs. Bounded: one stop attempt each.
   sys.addShutdownHook {
     leases.values.foreach { lease =>
-      val (machine, launching) = lease.synchronized((lease.machine, lease.provisioning))
+      // Launching means a machine may already have been requested; a queued lease has not.
+      val (machine, launching) =
+        lease.synchronized((lease.machine, lease.provisioning && lease.launchedAt.isDefined))
       val stopped = machine.forall(m => releaseWithRetry(lease.provider, m.machineId, attempts = 1))
       // A machine still being launched cannot be stopped yet: its rental stays open at its
       // reservation, which still bounds what it can cost.

@@ -91,7 +91,8 @@ trait PauseHandler {
         sendToClient(
           ExecutionStateUpdate(
             if (
-              state == WorkflowAggregatedState.COMPLETED && cp.workflowScheduler.hasPendingRegions
+              // The execution manager's schedule is the live one (a loop jump replaces it).
+              state == WorkflowAggregatedState.COMPLETED && cp.workflowExecutionManager.schedule.hasNext
             )
               WorkflowAggregatedState.PAUSED
             else state
