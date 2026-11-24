@@ -54,7 +54,9 @@ final case class Ec2Settings(
     tags: Map[String, String],
     cpuImage: String,
     gpuImage: String,
-    bundleUrl: () => String
+    bundleUrl: () => String,
+    // A URL to load a node image from, when images come as archives instead of from a registry.
+    imageUrl: String => Option[String] = _ => None
 )
 
 /**
@@ -183,7 +185,7 @@ class Ec2SiteProvider(settings: Ec2Settings) extends SiteProvider with LazyLoggi
        |mkdir -p $BundleDir
        |( curl -fsSL --retry 5 ${shellQuote(settings.bundleUrl())} | tar -xz -C $BundleDir \\
        |    && touch $ReadyDir/bundle.ready ) &
-       |( docker pull ${shellQuote(imageFor(request.profile))} && touch $ReadyDir/image.ready ) &
+       |${fetchImage(imageFor(request.profile))}
        |wait
        |""".stripMargin
   }
@@ -215,6 +217,13 @@ class Ec2SiteProvider(settings: Ec2Settings) extends SiteProvider with LazyLoggi
       .mkString(" ")}
        |""".stripMargin
   }
+
+  private def fetchImage(image: String): String =
+    settings.imageUrl(image) match {
+      case Some(url) =>
+        s"( curl -fsSL --retry 5 ${shellQuote(url)} | gunzip | docker load && touch $ReadyDir/image.ready ) &"
+      case None => s"( docker pull ${shellQuote(image)} && touch $ReadyDir/image.ready ) &"
+    }
 
   private def imageFor(profile: SiteProfile): String =
     if (profile.gpu) settings.gpuImage else settings.cpuImage

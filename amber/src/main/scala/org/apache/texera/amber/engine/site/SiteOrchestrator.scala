@@ -138,7 +138,13 @@ object SiteOrchestrator extends LazyLogging {
             "site.node.bundle-s3-uri is required for the ec2 provider"
           )
           bundle.publish(SiteConfig.nodeBundleS3Uri, SiteConfig.ec2Region, JDuration.ofHours(2))
-        }
+        },
+        imageUrl = image =>
+          Option.when(SiteConfig.nodeImageArchiveS3Uri.nonEmpty) {
+            val (bucket, key) =
+              SiteNodeBundle.imageArchiveKey(SiteConfig.nodeImageArchiveS3Uri, image)
+            SiteNodeBundle.presignGet(bucket, key, SiteConfig.ec2Region, JDuration.ofHours(2))
+          }
       )
     )
   )

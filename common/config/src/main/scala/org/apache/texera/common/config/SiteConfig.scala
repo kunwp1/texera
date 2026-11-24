@@ -103,6 +103,7 @@ object SiteConfig {
   val nodeGpuImage: String = conf.getString("node.gpu-image")
   val nodeBundleDir: String = conf.getString("node.bundle-dir")
   val nodeBundleS3Uri: String = conf.getString("node.bundle-s3-uri")
+  val nodeImageArchiveS3Uri: String = conf.getString("node.image-archive-s3-uri")
 
   val tailscaleAuthKeyFile: String = conf.getString("tailscale.auth-key-file")
   val dockerCli: String = conf.getString("docker.cli")

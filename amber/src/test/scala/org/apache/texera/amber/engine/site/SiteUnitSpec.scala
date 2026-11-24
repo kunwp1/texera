@@ -231,6 +231,16 @@ class SiteUnitSpec extends AnyFlatSpec {
     assert(!command.contains("-e STORAGE_JDBC_PASSWORD=s3cret"))
   }
 
+  "SiteNodeBundle.imageArchiveKey" should "name an image's archive under the prefix" in {
+    assert(
+      SiteNodeBundle.imageArchiveKey("s3://bucket/images/", "texera/site-node:gpu") ==
+        ("bucket", "images/texera_site-node_gpu.tar.gz")
+    )
+    assert(
+      SiteNodeBundle.imageArchiveKey("s3://bucket", "img:1") == ("bucket", "img_1.tar.gz")
+    )
+  }
+
   "SiteProvider.shellQuote" should "survive single quotes" in {
     assert(SiteProvider.shellQuote("it's") == "'it'\"'\"'s'")
   }

@@ -130,18 +130,7 @@ final case class SiteNodeBundle(distDir: Path, amberHome: Path) extends LazyLogg
         } finally Files.deleteIfExists(archive)
       }
     } finally s3.close()
-    val presigner = S3Presigner.builder().region(awsRegion).build()
-    try presigner
-      .presignGetObject(
-        GetObjectPresignRequest
-          .builder()
-          .signatureDuration(validFor)
-          .getObjectRequest(GetObjectRequest.builder().bucket(bucket).key(key).build())
-          .build()
-      )
-      .url()
-      .toString
-    finally presigner.close()
+    SiteNodeBundle.presignGet(bucket, key, region, validFor)
   }
 
   private def writeArchive(): Path = {
@@ -168,6 +157,30 @@ object SiteNodeBundle {
   // distribution's launcher, jars and JVM flags (--add-opens, without which Kryo cannot read
   // lambdas), and the Python worker sources and resources from the engine's home.
   val NodeRoot = "/texera/amber"
+
+  /** A URL anyone holding it can download `bucket/key` with until `validFor` passes. */
+  def presignGet(bucket: String, key: String, region: String, validFor: Duration): String = {
+    val presigner = S3Presigner.builder().region(Region.of(region)).build()
+    try presigner
+      .presignGetObject(
+        GetObjectPresignRequest
+          .builder()
+          .signatureDuration(validFor)
+          .getObjectRequest(GetObjectRequest.builder().bucket(bucket).key(key).build())
+          .build()
+      )
+      .url()
+      .toString
+    finally presigner.close()
+  }
+
+  /** Where under `s3Uri` the gzipped `docker save` archive of `image` lives. */
+  def imageArchiveKey(s3Uri: String, image: String): (String, String) = {
+    val uri = new URI(s3Uri)
+    val prefix = uri.getPath.stripPrefix("/").stripSuffix("/")
+    val name = image.replaceAll("[:/]", "_") + ".tar.gz"
+    (uri.getHost, if (prefix.isEmpty) name else s"$prefix/$name")
+  }
   val NodeDirs: Seq[String] = Seq("bin", "lib", "conf", "src/main/python", "src/main/resources")
 
   /** The configured distribution, or the newest one built under this engine's target/. */

@@ -187,7 +187,7 @@ def render(region: str, rows: list) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--region", default="US West (Oregon)")
+    parser.add_argument("--region", default="US West (N. California)")
     parser.add_argument("--max-hours", type=float, default=1.0)
     args = parser.parse_args()
     rows = profiles(fetch(args.region), args.max_hours)
