@@ -31,6 +31,9 @@ export interface WorkflowSettings {
   // Operator ID -> execution site (a rented CPU/GPU machine) the operator runs on. Operators not
   // listed run on the workflow's computing unit.
   operatorSites?: Record<string, string>;
+  // Operator ID -> requirements for its machine (GPUs, memory, ...); the engine rents the
+  // cheapest execution site that satisfies them. Kept as-is so saving a workflow preserves it.
+  operatorRequirements?: Record<string, Record<string, unknown>>;
 }
 
 /**

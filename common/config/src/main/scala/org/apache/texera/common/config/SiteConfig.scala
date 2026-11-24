@@ -32,10 +32,47 @@ final case class SiteProfile(
     maxHours: Double,
     gpu: Boolean,
     // "x86_64" or "arm64": which machine image and node image build the machine boots.
-    architecture: String = "x86_64"
+    architecture: String = "x86_64",
+    // Hardware, for matching requirements. Zero/empty when unknown (e.g. the docker site).
+    vcpus: Int = 0,
+    memoryGib: Double = 0,
+    gpus: Int = 0,
+    gpuModel: String = "",
+    gpuMemoryGib: Double = 0,
+    // A non-GPU accelerator the machine has (Inferentia, FPGA, ...), which the site image cannot use.
+    accelerator: String = ""
 ) {
   // The ledger reserves this before renting; the machine cannot bill longer than max-hours.
   def worstCaseUsd: Double = pricePerHourUsd * maxHours
+}
+
+/**
+  * What an operator needs from the machine it runs on, instead of naming one. Every field is a
+  * lower bound or a filter; absent fields do not constrain. Resolved by [[SiteConfig.resolve]]
+  * to the cheapest profile that satisfies all of them.
+  *
+  * @param gpuModels accepted GPU models, matched as case-insensitive substrings ("A10G", "L4")
+  */
+final case class SiteRequirement(
+    gpus: Option[Int] = None,
+    gpuMemoryGib: Option[Double] = None,
+    gpuModels: Option[Seq[String]] = None,
+    vcpus: Option[Int] = None,
+    memoryGib: Option[Double] = None,
+    architecture: Option[String] = None,
+    maxPricePerHourUsd: Option[Double] = None
+) {
+  def satisfiedBy(p: SiteProfile): Boolean =
+    p.accelerator.isEmpty &&
+      gpus.forall(n => p.gpus >= n && (n == 0 || p.gpu)) &&
+      gpuMemoryGib.forall(p.gpuMemoryGib >= _) &&
+      gpuModels.forall(models =>
+        models.isEmpty || models.exists(m => p.gpuModel.toLowerCase.contains(m.toLowerCase))
+      ) &&
+      vcpus.forall(p.vcpus >= _) &&
+      memoryGib.forall(p.memoryGib >= _) &&
+      architecture.forall(_ == p.architecture) &&
+      maxPricePerHourUsd.forall(p.pricePerHourUsd <= _)
 }
 
 object SiteConfig {
@@ -79,12 +116,35 @@ object SiteConfig {
         pricePerHourUsd = p.getDouble("price-per-hour-usd"),
         maxHours = p.getDouble("max-hours"),
         gpu = p.getBoolean("gpu"),
-        architecture = if (p.hasPath("architecture")) p.getString("architecture") else "x86_64"
+        architecture = optional(p, "architecture", p.getString).getOrElse("x86_64"),
+        vcpus = optional(p, "vcpus", p.getInt).getOrElse(0),
+        memoryGib = optional(p, "memory-gib", p.getDouble).getOrElse(0.0),
+        gpus = optional(p, "gpus", p.getInt).getOrElse(0),
+        gpuModel = optional(p, "gpu-model", p.getString).getOrElse(""),
+        gpuMemoryGib = optional(p, "gpu-memory-gib", p.getDouble).getOrElse(0.0),
+        accelerator = optional(p, "accelerator", p.getString).getOrElse("")
       )
     )
     .toSeq
 
   def profile(name: String): Option[SiteProfile] = profiles.find(_.name == name)
+
+  /**
+    * The cheapest rentable profile (on a provider in `providers`) that satisfies the requirement,
+    * ties broken by name so a requirement always resolves the same way.
+    */
+  def resolve(
+      requirement: SiteRequirement,
+      providers: Set[String],
+      candidates: Seq[SiteProfile] = profiles
+  ): Option[SiteProfile] =
+    candidates
+      .filter(p => providers.contains(p.provider) && requirement.satisfiedBy(p))
+      .sortBy(p => (p.pricePerHourUsd, p.name))
+      .headOption
+
+  private def optional[T](c: Config, path: String, read: String => T): Option[T] =
+    if (c.hasPath(path)) Some(read(path)) else None
 
   private[config] def parseTags(raw: String): Map[String, String] =
     raw

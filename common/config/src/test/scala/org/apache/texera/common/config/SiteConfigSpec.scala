@@ -52,4 +52,68 @@ class SiteConfigSpec extends AnyFlatSpec {
     assert(SiteConfig.parseTags("url=http://x?y=z") == Map("url" -> "http://x?y=z"))
     intercept[IllegalArgumentException](SiteConfig.parseTags("novalue"))
   }
+
+  private def ec2(
+      name: String,
+      price: Double,
+      gpus: Int = 0,
+      gpuModel: String = "",
+      gpuMemoryGib: Double = 0,
+      vcpus: Int = 4,
+      memoryGib: Double = 16,
+      architecture: String = "x86_64",
+      accelerator: String = ""
+  ) =
+    SiteProfile(
+      name,
+      "ec2",
+      name,
+      "",
+      price,
+      1,
+      gpus > 0,
+      architecture,
+      vcpus,
+      memoryGib,
+      gpus,
+      gpuModel,
+      gpuMemoryGib,
+      accelerator
+    )
+
+  private val menu = Seq(
+    ec2("cpu.small", 0.10),
+    ec2("cpu.big", 0.80, vcpus = 32, memoryGib = 64),
+    ec2("arm.small", 0.08, architecture = "arm64"),
+    ec2("t4", 0.53, gpus = 1, gpuModel = "NVIDIA T4", gpuMemoryGib = 16),
+    ec2("a10g", 1.01, gpus = 1, gpuModel = "NVIDIA A10G", gpuMemoryGib = 24),
+    ec2("a10g.x4", 5.67, gpus = 4, gpuModel = "NVIDIA A10G", gpuMemoryGib = 24, vcpus = 48),
+    ec2("inferentia", 0.05, accelerator = "AWS Inferentia2"),
+    SiteProfile("docker", "docker", "container", "", 0, 1, gpu = false)
+  )
+
+  private def resolve(r: SiteRequirement, providers: Set[String] = Set("ec2")) =
+    SiteConfig.resolve(r, providers, menu).map(_.name)
+
+  "SiteConfig.resolve" should "pick the cheapest profile that satisfies every field" in {
+    assert(resolve(SiteRequirement()) == Some("arm.small"))
+    assert(resolve(SiteRequirement(architecture = Some("x86_64"))) == Some("cpu.small"))
+    assert(resolve(SiteRequirement(vcpus = Some(16))) == Some("cpu.big"))
+    assert(resolve(SiteRequirement(gpus = Some(1))) == Some("t4"))
+    assert(resolve(SiteRequirement(gpus = Some(1), gpuMemoryGib = Some(20))) == Some("a10g"))
+    assert(resolve(SiteRequirement(gpus = Some(2))) == Some("a10g.x4"))
+    assert(
+      resolve(SiteRequirement(gpuModels = Some(Seq("a10g")), vcpus = Some(40))) == Some("a10g.x4")
+    )
+  }
+
+  it should "never pick a machine whose accelerator the site image cannot use" in {
+    assert(!resolve(SiteRequirement()).contains("inferentia"))
+  }
+
+  it should "consider only the given providers, and report when nothing fits" in {
+    assert(resolve(SiteRequirement(), Set("docker")) == Some("docker"))
+    assert(resolve(SiteRequirement(gpus = Some(1), maxPricePerHourUsd = Some(0.5))).isEmpty)
+    assert(resolve(SiteRequirement(gpus = Some(8))).isEmpty)
+  }
 }

@@ -22,11 +22,11 @@ package org.apache.texera.web.resource
 import io.dropwizard.auth.Auth
 import org.apache.texera.amber.engine.site.SiteOrchestrator
 import org.apache.texera.auth.SessionUser
-import org.apache.texera.common.config.SiteConfig
+import org.apache.texera.common.config.{SiteConfig, SiteRequirement}
 
 import javax.annotation.security.RolesAllowed
 import javax.ws.rs.core.MediaType
-import javax.ws.rs.{GET, Path, Produces}
+import javax.ws.rs.{Consumes, GET, POST, Path, Produces}
 
 case class ExecutionSiteOption(
     name: String,
@@ -34,7 +34,12 @@ case class ExecutionSiteOption(
     gpu: Boolean,
     pricePerHourUsd: Double,
     maxHours: Double,
-    architecture: String
+    architecture: String,
+    vcpus: Int,
+    memoryGib: Double,
+    gpus: Int,
+    gpuModel: String,
+    gpuMemoryGib: Double
 )
 
 case class ExecutionSiteMenu(
@@ -67,10 +72,29 @@ class ExecutionSiteResource {
           p.gpu,
           p.pricePerHourUsd,
           p.maxHours,
-          p.architecture
+          p.architecture,
+          p.vcpus,
+          p.memoryGib,
+          p.gpus,
+          p.gpuModel,
+          p.gpuMemoryGib
         )
       ),
       math.max(0, SiteConfig.spendCapPerUserUsd - spent)
     )
   }
+
+  /**
+    * The site a requirement would resolve to if a run started now, or why none would. Lets a
+    * user or agent see what a requirement buys before running anything.
+    */
+  @POST
+  @Path("/resolve")
+  @Consumes(Array(MediaType.APPLICATION_JSON))
+  @RolesAllowed(Array("REGULAR", "ADMIN"))
+  def resolve(requirement: SiteRequirement, @Auth user: SessionUser): ResolvedSite =
+    try ResolvedSite(SiteOrchestrator.resolveRequirements(Map("_" -> requirement)).get("_"), None)
+    catch { case e: RuntimeException => ResolvedSite(None, Some(e.getMessage)) }
 }
+
+case class ResolvedSite(site: Option[String], error: Option[String])

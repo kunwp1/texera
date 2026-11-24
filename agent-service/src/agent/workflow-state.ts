@@ -27,6 +27,7 @@ import type {
   LogicalLink,
   Point,
   CommentBox,
+  SiteRequirement,
   WorkflowSettings,
 } from "../types/workflow";
 
@@ -119,6 +120,13 @@ export class WorkflowState {
   }
 
   /** Sends the operator to `site`, or back to the default computing unit when `site` is null. */
+  /** Gives the operator a requirement for its machine, or removes it when `requirement` is null. */
+  setOperatorRequirement(operatorId: string, requirement: SiteRequirement | null): void {
+    const { [operatorId]: _previous, ...others } = this.settings.operatorRequirements ?? {};
+    const operatorRequirements = requirement === null ? others : { ...others, [operatorId]: requirement };
+    this.settings = { ...this.settings, operatorRequirements };
+  }
+
   setOperatorSite(operatorId: string, site: string | null): void {
     const { [operatorId]: _previous, ...others } = this.settings.operatorSites ?? {};
     const operatorSites = site === null ? others : { ...others, [operatorId]: site };
@@ -142,6 +150,7 @@ export class WorkflowState {
     this.operatorsToViewResult.delete(operatorId);
     this.operatorPositions.delete(operatorId);
     this.setOperatorSite(operatorId, null);
+    this.setOperatorRequirement(operatorId, null);
     const deleted = this.operators.delete(operatorId);
 
     if (deleted) {

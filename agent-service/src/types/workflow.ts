@@ -109,6 +109,20 @@ export interface WorkflowSettings {
   // Operator ID -> execution site (a rented machine) the operator runs on. Operators not
   // listed run on the default computing unit.
   readonly operatorSites?: Readonly<Record<string, string>>;
+  // Operator ID -> what the operator needs from its machine; the engine rents the cheapest
+  // execution site that satisfies it. An operator in both maps runs where operatorSites names.
+  readonly operatorRequirements?: Readonly<Record<string, SiteRequirement>>;
+}
+
+/** Lower bounds and filters on an operator's machine; absent fields do not constrain. */
+export interface SiteRequirement {
+  readonly gpus?: number;
+  readonly gpuMemoryGib?: number;
+  readonly gpuModels?: readonly string[];
+  readonly vcpus?: number;
+  readonly memoryGib?: number;
+  readonly architecture?: "x86_64" | "arm64";
+  readonly maxPricePerHourUsd?: number;
 }
 
 export interface WorkflowContent {

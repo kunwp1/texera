@@ -112,44 +112,54 @@ def size_key(instance_type: str) -> tuple:
 
 
 def profiles(prices: dict, max_hours: float) -> list:
+    """One profile per instance type, with the structured fields requirement matching reads."""
     rows = []
     for instance_type, entry in prices.items():
         family, _, size = instance_type.partition(".")
         arch = architecture(family)
-        base = f"{entry['vCPU']} vCPU, {entry['Memory'].replace(' GiB', '')} GiB memory"
-        if arch == "arm64":
-            base += ", Arm (Graviton)"
-        gpus = 0
+        vcpus = int(entry["vCPU"])
+        memory = float(entry["Memory"].replace(" GiB", "").replace(",", ""))
+        base = f"{vcpus} vCPU, {memory:g} GiB memory" + (", Arm (Graviton)" if arch == "arm64" else "")
+        gpus, gpu_model, gpu_memory, accelerator = 0, "", 0, ""
         if family in GPU_SPECS:
-            model, gpu_memory, counts = GPU_SPECS[family]
+            gpu_model, gpu_memory, counts = GPU_SPECS[family]
             gpus = counts.get(size, 1)
-            description = f"{gpus}x {model} ({gpu_memory} GiB each), {base}"
+            description = f"{gpus}x {gpu_model} ({gpu_memory} GiB each), {base}"
             if family in UNSUPPORTED_GPUS:
                 description += "; GPU too old for the site image, runs as CPU only"
-                gpus = 0
+                gpus, gpu_model, gpu_memory = 0, "", 0
         elif family in OTHER_ACCELERATORS:
-            description = f"{OTHER_ACCELERATORS[family]}, {base}; the site image cannot use the accelerator"
+            accelerator = OTHER_ACCELERATORS[family]
+            description = f"{accelerator}, {base}; the site image cannot use the accelerator"
         elif entry["Instance Family"] == "GPU instance":
+            gpus, gpu_model = 1, "NVIDIA (unlisted)"
             description = f"NVIDIA GPU (model and count: see AWS docs for {family}), {base}"
-            gpus = 1
         else:
             description = f"{base}, no GPU ({entry['Instance Family'].lower()})"
-        group = 0 if gpus == 0 and family not in OTHER_ACCELERATORS else (1 if gpus else 2)
-        rows.append((group, family, size_key(instance_type), instance_type, description, float(entry["price"]), gpus, arch))
-    rows.sort(key=lambda r: (r[0], r[1], r[2]))
-    return [
-        {
-            "name": instance_type,
-            "provider": "ec2",
-            "instance-type": instance_type,
-            "description": description,
-            "price-per-hour-usd": round(price, 6),
-            "max-hours": max_hours,
-            "gpu": gpus > 0,
-            "architecture": arch,
-        }
-        for _, _, _, instance_type, description, price, gpus, arch in rows
-    ]
+        group = 1 if gpus else (2 if accelerator else 0)
+        rows.append(
+            (
+                (group, family, size_key(instance_type)),
+                {
+                    "name": instance_type,
+                    "provider": "ec2",
+                    "instance-type": instance_type,
+                    "description": description,
+                    "price-per-hour-usd": round(float(entry["price"]), 6),
+                    "max-hours": max_hours,
+                    "gpu": gpus > 0,
+                    "architecture": arch,
+                    "vcpus": vcpus,
+                    "memory-gib": memory,
+                    "gpus": gpus,
+                    "gpu-model": gpu_model,
+                    "gpu-memory-gib": gpu_memory,
+                    "accelerator": accelerator,
+                },
+            )
+        )
+    rows.sort(key=lambda r: r[0])
+    return [row for _, row in rows]
 
 
 def render(region: str, rows: list) -> str:
@@ -169,7 +179,8 @@ def render(region: str, rows: list) -> str:
     body.append(
         '    { name = "local-docker", provider = "docker", instance-type = "container", '
         'description = "A container on this machine, for testing", price-per-hour-usd = 0, '
-        'max-hours = 1, gpu = false, architecture = "x86_64" }'
+        'max-hours = 1, gpu = false, architecture = "x86_64", vcpus = 0, memory-gib = 0, gpus = 0, '
+        'gpu-model = "", gpu-memory-gib = 0, accelerator = "" }'
     )
     body.append("]")
     return "\n".join(body) + "\n"

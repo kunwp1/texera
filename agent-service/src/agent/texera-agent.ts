@@ -50,7 +50,9 @@ import {
 import {
   createListExecutionSitesTool,
   createSetOperatorExecutionSiteTool,
+  createSetOperatorRequirementsTool,
   TOOL_NAME_LIST_EXECUTION_SITES,
+  TOOL_NAME_SET_OPERATOR_REQUIREMENTS,
   TOOL_NAME_SET_OPERATOR_EXECUTION_SITE,
 } from "./tools/execution-site-tools";
 import { assembleContext } from "./util/context-utils";
@@ -246,6 +248,10 @@ export class TexeraAgent {
     if (getExecutionConfig) {
       tools[TOOL_NAME_LIST_EXECUTION_SITES] = createListExecutionSitesTool(this.workflowState, getExecutionConfig);
       tools[TOOL_NAME_SET_OPERATOR_EXECUTION_SITE] = createSetOperatorExecutionSiteTool(
+        this.workflowState,
+        getExecutionConfig
+      );
+      tools[TOOL_NAME_SET_OPERATOR_REQUIREMENTS] = createSetOperatorRequirementsTool(
         this.workflowState,
         getExecutionConfig
       );

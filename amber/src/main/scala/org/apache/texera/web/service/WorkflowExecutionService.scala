@@ -132,6 +132,17 @@ class WorkflowExecutionService(
   // execution work rather than this setup.
   def executeWorkflow(): Option[Throwable] = {
     try {
+      // Operators that state requirements instead of naming a site get the cheapest profile that
+      // satisfies them, before compiling: from here on they are pinned like any named site.
+      val settings = workflowContext.workflowSettings
+      val inPlan = request.logicalPlan.operators.map(_.operatorIdentifier.id).toSet
+      workflowContext.workflowSettings = settings.copy(operatorSites =
+        SiteOrchestrator.resolveRequirements(
+          settings.operatorRequirements.filter {
+            case (opId, _) => inPlan.contains(opId) && !settings.operatorSites.contains(opId)
+          }
+        ) ++ settings.operatorSites
+      )
       val compilationResult = new WorkflowCompiler(workflowContext, FileResolver.forUser(uid))
         .compile(request.logicalPlan, CompilationErrorHandling.Strict)
       workflow = Workflow.fromCompilationResult(workflowContext, compilationResult)

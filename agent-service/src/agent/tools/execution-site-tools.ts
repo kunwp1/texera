@@ -22,9 +22,11 @@ import { tool } from "ai";
 import type { WorkflowState } from "../workflow-state";
 import { createErrorResult, createToolResult } from "./tools-utility";
 import { executionEndpointFor, type ExecutionConfig } from "./workflow-execution-tools";
+import type { SiteRequirement } from "../../types/workflow";
 
 export const TOOL_NAME_LIST_EXECUTION_SITES = "listExecutionSites";
 export const TOOL_NAME_SET_OPERATOR_EXECUTION_SITE = "setOperatorExecutionSite";
+export const TOOL_NAME_SET_OPERATOR_REQUIREMENTS = "setOperatorRequirements";
 
 interface ExecutionSite {
   name: string;
@@ -164,6 +166,69 @@ export function createSetOperatorExecutionSiteTool(workflowState: WorkflowState,
           ? `Operator ${args.operatorId} will run on the default computing unit.`
           : `Operator ${args.operatorId} will run on execution site ${args.site}.`
       );
+    },
+  });
+}
+
+async function previewResolution(
+  config: ExecutionConfig,
+  requirement: SiteRequirement
+): Promise<{ site?: string; error?: string }> {
+  const response = await fetch(`${executionEndpointFor(config)}/api/execution-site/resolve`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${config.userToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify(requirement),
+  });
+  if (!response.ok) {
+    throw new Error(`could not resolve the requirement: ${response.status} ${await response.text()}`);
+  }
+  return (await response.json()) as { site?: string; error?: string };
+}
+
+/**
+ * States what an operator needs from its machine instead of naming one; the engine rents the
+ * cheapest execution site that satisfies it when a run starts.
+ */
+export function createSetOperatorRequirementsTool(workflowState: WorkflowState, getConfig: () => ExecutionConfig) {
+  return tool({
+    description:
+      "Say what an operator needs from the machine it runs on (GPUs, GPU memory or model, vCPUs, memory, " +
+      "CPU architecture, a price ceiling) instead of naming an execution site. When a run starts, the engine " +
+      "rents the cheapest execution site that satisfies it; the result tells you which one that is right now. " +
+      "Pass requirement null to remove it. An execution site set for the same operator takes precedence.",
+    inputSchema: z.object({
+      operatorId: z.string().describe("ID of the operator."),
+      requirement: z
+        .object({
+          gpus: z.number().int().min(0).optional().describe("At least this many NVIDIA GPUs."),
+          gpuMemoryGib: z.number().min(0).optional().describe("At least this much memory per GPU, in GiB."),
+          gpuModels: z.array(z.string()).optional().describe('Accepted GPU models, e.g. ["A10G", "L4"].'),
+          vcpus: z.number().int().min(1).optional().describe("At least this many vCPUs."),
+          memoryGib: z.number().min(0).optional().describe("At least this much memory, in GiB."),
+          architecture: z.enum(["x86_64", "arm64"]).optional(),
+          maxPricePerHourUsd: z.number().min(0).optional().describe("At most this hourly price."),
+        })
+        .nullable(),
+    }),
+    execute: async (args: { operatorId: string; requirement: SiteRequirement | null }) => {
+      if (!workflowState.getOperator(args.operatorId)) {
+        return createErrorResult(`Operator ${args.operatorId} not found`);
+      }
+      if (args.requirement === null) {
+        workflowState.setOperatorRequirement(args.operatorId, null);
+        return createToolResult(`Operator ${args.operatorId} has no machine requirement any more.`);
+      }
+      try {
+        const { site, error } = await previewResolution(getConfig(), args.requirement);
+        if (!site) return createErrorResult(error ?? "No execution site satisfies this requirement.");
+        workflowState.setOperatorRequirement(args.operatorId, args.requirement);
+        return createToolResult(
+          `Operator ${args.operatorId} will run on the cheapest site satisfying the requirement; ` +
+            `right now that is ${site}.`
+        );
+      } catch (error: any) {
+        return createErrorResult(error.message || String(error));
+      }
     },
   });
 }

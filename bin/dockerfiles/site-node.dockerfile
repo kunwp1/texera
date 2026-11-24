@@ -24,7 +24,7 @@
 # node never runs a different build from the coordinator that rented it.
 #
 #   CPU: docker build -f bin/dockerfiles/site-node.dockerfile -t texera/site-node:latest .
-#   GPU: docker build -f bin/dockerfiles/site-node.dockerfile --build-arg TORCH_VARIANT=cu128 \
+#   GPU: docker build -f bin/dockerfiles/site-node.dockerfile --build-arg TORCH_VARIANT=cu129 \
 #          -t texera/site-node:gpu .
 FROM docker.io/library/eclipse-temurin:17-jre-jammy
 

@@ -24,7 +24,7 @@ import org.apache.pekko.cluster.Cluster
 import org.apache.texera.amber.core.virtualidentity.ExecutionIdentity
 import org.apache.texera.amber.core.workflow.PinnedSite
 import org.apache.texera.amber.engine.common.AmberRuntime
-import org.apache.texera.common.config.{SiteConfig, SiteProfile}
+import org.apache.texera.common.config.{SiteConfig, SiteProfile, SiteRequirement}
 import org.apache.texera.dao.SqlServer
 
 import java.time.{Duration => JDuration, OffsetDateTime}
@@ -118,6 +118,33 @@ object SiteOrchestrator extends LazyLogging {
       t
     }
   })
+
+  /**
+    * Resolves each operator's requirement to the cheapest profile that satisfies it. Real cloud
+    * providers are preferred: the docker test provider is considered only when no other is
+    * configured, or it would win every requirement at no cost.
+    */
+  def resolveRequirements(requirements: Map[String, SiteRequirement]): Map[String, String] = {
+    if (requirements.isEmpty) return Map.empty
+    if (!SiteConfig.enabled)
+      throw new IllegalStateException(
+        "this workflow asks for execution sites, but they are not enabled on this deployment"
+      )
+    val rentable = providers.keySet
+    val usable = if (rentable.exists(_ != "docker")) rentable - "docker" else rentable
+    requirements.map {
+      case (operatorId, requirement) =>
+        val profile = SiteConfig
+          .resolve(requirement, usable)
+          .getOrElse(
+            throw new IllegalArgumentException(
+              s"no execution site satisfies the requirement of operator $operatorId: $requirement"
+            )
+          )
+        logger.info(s"operator $operatorId: $requirement resolved to ${profile.name}")
+        operatorId -> profile.name
+    }
+  }
 
   def ownsSite(executionId: ExecutionIdentity, siteKey: String): Boolean =
     sitesByExecution.get(executionId).exists(_.exists(_.siteKey == siteKey))

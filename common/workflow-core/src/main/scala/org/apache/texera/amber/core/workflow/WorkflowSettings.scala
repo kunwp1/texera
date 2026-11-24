@@ -19,7 +19,7 @@
 
 package org.apache.texera.amber.core.workflow
 
-import org.apache.texera.common.config.GuiConfig
+import org.apache.texera.common.config.{GuiConfig, SiteRequirement}
 
 case class WorkflowSettings(
     dataTransferBatchSize: Int = 400,
@@ -29,5 +29,9 @@ case class WorkflowSettings(
     // Logical operator id -> name of the execution-site profile its workers run on.
     // Operators not listed run where they always did. Placement never changes results, so
     // it lives here rather than in operator properties, and does not touch result-cache keys.
-    operatorSites: Map[String, String] = Map.empty
+    operatorSites: Map[String, String] = Map.empty,
+    // Logical operator id -> what the operator needs from its machine. Resolved at run start to
+    // the cheapest profile that satisfies it, and from then on treated like operatorSites. An
+    // operator listed in both runs where operatorSites names.
+    operatorRequirements: Map[String, SiteRequirement] = Map.empty
 )
