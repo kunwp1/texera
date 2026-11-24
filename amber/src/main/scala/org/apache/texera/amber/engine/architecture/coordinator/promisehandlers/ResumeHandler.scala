@@ -30,6 +30,7 @@ import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
   EmptyRequest
 }
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.EmptyReturn
+import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
 import org.apache.texera.amber.util.VirtualIdentityUtils
 
 /** resume the entire workflow
@@ -40,6 +41,11 @@ trait ResumeHandler {
   this: CoordinatorAsyncRPCHandlerInitializer =>
 
   override def resumeWorkflow(msg: EmptyRequest, ctx: AsyncRPCContext): Future[EmptyReturn] = {
+    // A level held back for its execution sites while paused starts now, if they are ready.
+    if (cp.workflowExecutionManager.paused) {
+      cp.workflowExecutionManager.paused = false
+      coordinatorInterface.coordinatorInitiateAdvanceRegionExecutions(EmptyRequest(), COORDINATOR)
+    }
     // send all workers resume
     // resume message has no effect on non-paused workers
     Future

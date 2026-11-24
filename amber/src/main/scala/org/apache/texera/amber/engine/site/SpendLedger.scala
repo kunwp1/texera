@@ -117,15 +117,18 @@ class SpendLedger(dsl: () => DSLContext, perUserCapUsd: Double, globalCapUsd: Do
   /**
     * A machine is about to be requested: it may bill from now. Recorded before the request, so
     * a coordinator that dies while the machine starts still leaves the rental charged for its
-    * time, not settled at zero.
+    * time, not settled at zero. False if the rental is no longer open for a launch (closed by
+    * the expiry sweep, say): the machine must then not be requested.
     */
-  def launching(siteKey: String, at: OffsetDateTime = OffsetDateTime.now()): Unit =
+  def launching(siteKey: String, at: OffsetDateTime = OffsetDateTime.now()): Boolean =
     dsl()
       .update(SITE_RENTAL)
       .set(SITE_RENTAL.LAUNCHED_AT, at)
       .set(SITE_RENTAL.STATUS, SiteRentalStatusEnum.RUNNING)
-      .where(SITE_RENTAL.SITE_KEY.eq(siteKey))
-      .execute()
+      .where(
+        SITE_RENTAL.SITE_KEY.eq(siteKey).and(SITE_RENTAL.STATUS.eq(SiteRentalStatusEnum.RESERVED))
+      )
+      .execute() == 1
 
   /** The machine the rental runs on, once the provider has named it. */
   def launched(siteKey: String, machineId: String): Unit =
@@ -188,9 +191,17 @@ class SpendLedger(dsl: () => DSLContext, perUserCapUsd: Double, globalCapUsd: Do
       .fetch()
       .asScala
       .filter { r =>
-        val hours = r.getReservedUsd.divide(r.getPricePerHourUsd, 6, RoundingMode.HALF_UP)
-        val lifetime = Duration.ofSeconds((hours.doubleValue() * 3600).toLong).plusMinutes(10)
-        r.getReservedAt.plus(lifetime).isBefore(at)
+        Option(r.getLaunchedAt) match {
+          // A machine ends itself max-hours after it launched (with some slack for shutdown).
+          case Some(launchedAt) =>
+            val hours = r.getReservedUsd.divide(r.getPricePerHourUsd, 6, RoundingMode.HALF_UP)
+            launchedAt
+              .plus(Duration.ofSeconds((hours.doubleValue() * 3600).toLong).plusMinutes(10))
+              .isBefore(at)
+          // Never launched: its run may still reach the region that needs it, so only a
+          // reservation older than any run would last is abandoned.
+          case None => r.getReservedAt.plus(UnlaunchedReservationLifetime).isBefore(at)
+        }
       }
       .foreach(r => settle(r.getSiteKey, at))
   }
@@ -206,6 +217,8 @@ class SpendLedger(dsl: () => DSLContext, perUserCapUsd: Double, globalCapUsd: Do
       .map(r => OpenRental(r.getSiteKey, r.getProvider, Option(r.getMachineId)))
       .toSeq
   }
+
+  private val UnlaunchedReservationLifetime = Duration.ofDays(1)
 
   private def usd(value: Double): JBigDecimal =
     JBigDecimal.valueOf(value).setScale(6, RoundingMode.HALF_UP)

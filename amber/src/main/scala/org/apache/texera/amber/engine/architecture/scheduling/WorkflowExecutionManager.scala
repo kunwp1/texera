@@ -60,6 +60,10 @@ class WorkflowExecutionManager(
 
   @transient var actorRefService: PekkoActorRefMappingService = _
 
+  // Set while the user has the workflow paused. Pause reaches only running regions' workers, so
+  // a level held back for its execution sites must also not start while this is set.
+  var paused: Boolean = false
+
   // Rents execution sites ahead of the levels that need them and holds back a level until its
   // sites have joined, without ever blocking the coordinator on a booting machine.
   @transient private lazy val siteScheduling = new SiteScheduling(
@@ -166,6 +170,9 @@ class WorkflowExecutionManager(
         workflowExecution.hasRegionExecution(region.id) &&
           workflowExecution.getRegionExecution(region.id).isCompleted
     )
+    if (paused && schedule.hasNext && siteScheduling.sitesOf(schedule.peek()).nonEmpty) {
+      return Future.Unit // resume advances again
+    }
     if (schedule.hasNext) {
       siteScheduling.rentAhead(schedule)
       val notReady = siteScheduling.notReady(schedule)

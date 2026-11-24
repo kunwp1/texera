@@ -43,6 +43,7 @@ trait PauseHandler {
   this: CoordinatorAsyncRPCHandlerInitializer =>
 
   override def pauseWorkflow(request: EmptyRequest, ctx: AsyncRPCContext): Future[EmptyReturn] = {
+    cp.workflowExecutionManager.paused = true
     cp.coordinatorTimerService.disableStatusUpdate() // to be enabled in resume
     cp.coordinatorTimerService.disableRuntimeStatisticsCollection() // to be enabled in resume
     Future

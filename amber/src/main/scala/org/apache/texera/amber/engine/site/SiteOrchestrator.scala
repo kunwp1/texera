@@ -256,7 +256,6 @@ object SiteOrchestrator extends LazyLogging {
   }
 
   private def bringUp(site: Lease): Unit = {
-    val deadline = SiteConfig.joinTimeoutSeconds.seconds.fromNow
     // Released before its turn came: never launch it, just close the rental.
     val cancelled = site.synchronized {
       if (site.released) site.provisioning = false
@@ -268,7 +267,10 @@ object SiteOrchestrator extends LazyLogging {
       site.synchronized(site.keys = Some(keys))
       // Charged from just before the launch request: billing starts no earlier than that.
       val launchedAt = OffsetDateTime.now()
-      ledger.launching(site.leaseKey, launchedAt)
+      if (!ledger.launching(site.leaseKey, launchedAt))
+        throw new IllegalStateException(
+          s"the rental of ${site.leaseKey} was closed before it launched"
+        )
       site.synchronized(site.launchedAt = Some(launchedAt))
       val machine = site.provider.provision(
         ProvisionRequest(
@@ -282,6 +284,8 @@ object SiteOrchestrator extends LazyLogging {
       )
       // Recorded before anything else can fail, so a failure below still stops this machine.
       site.synchronized(site.machine = Some(machine))
+      // From the machine being up: covers its boot, its downloads and its node joining.
+      val deadline = SiteConfig.joinTimeoutSeconds.seconds.fromNow
       ledger.launched(site.leaseKey, machine.machineId)
       val stillWanted = site.synchronized {
         site.provisioning = false
@@ -485,9 +489,12 @@ object SiteOrchestrator extends LazyLogging {
   // including warm machines, which exist to outlive runs. Bounded: one stop attempt each.
   sys.addShutdownHook {
     leases.values.foreach { lease =>
-      val machine = lease.synchronized(lease.machine)
+      val (machine, launching) = lease.synchronized((lease.machine, lease.provisioning))
       val stopped = machine.forall(m => releaseWithRetry(lease.provider, m.machineId, attempts = 1))
-      if (stopped) quietly(s"settling ${lease.leaseKey} at shutdown")(ledger.settle(lease.leaseKey))
+      // A machine still being launched cannot be stopped yet: its rental stays open at its
+      // reservation, which still bounds what it can cost.
+      if (stopped && !launching)
+        quietly(s"settling ${lease.leaseKey} at shutdown")(ledger.settle(lease.leaseKey))
     }
   }
 

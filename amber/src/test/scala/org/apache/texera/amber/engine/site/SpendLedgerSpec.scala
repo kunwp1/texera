@@ -111,17 +111,21 @@ class SpendLedgerSpec extends AnyFlatSpec with BeforeAndAfterAll with MockTexera
 
   it should "close rentals of any coordinator once their machines' lifetime is over" in {
     val ledger = freshLedger(perUser = 100, global = 100)
-    val (old, recent) = (key(), key())
-    ledger.reserve(old, "gone-coordinator", None, 1, profile)
-    ledger.reserve(recent, "me", None, 2, profile)
-    // An hour-long machine is certainly gone two hours after it was reserved.
-    ledger.settleExpired(OffsetDateTime.now().plusHours(2))
+    val (launched, waiting) = (key(), key())
+    ledger.reserve(launched, "gone-coordinator", None, 1, profile)
+    ledger.reserve(waiting, "gone-coordinator", None, 2, profile)
+    val start = OffsetDateTime.now()
+    assert(ledger.launching(launched, start.plusHours(3)))
+    // Measured from launch: an hour-long machine launched at +3h is still running at +4h.
+    ledger.settleExpired(start.plusHours(4))
+    assert(ledger.openRentals("gone-coordinator").map(_.siteKey).toSet == Set(launched, waiting))
+    ledger.settleExpired(start.plusHours(5))
+    assert(ledger.openRentals("gone-coordinator").map(_.siteKey) == Seq(waiting))
+    // A reservation that never launched is abandoned only after a day.
+    ledger.settleExpired(start.plusDays(2))
     assert(ledger.openRentals("gone-coordinator").isEmpty)
-    assert(ledger.openRentals("me").isEmpty) // also two hours old by then
-    val fresh = freshLedger(perUser = 100, global = 100)
-    fresh.reserve(key(), "me", None, 3, profile)
-    fresh.settleExpired()
-    assert(fresh.openRentals("me").size == 1)
+    // And a closed rental can no longer launch.
+    assert(!ledger.launching(waiting))
   }
 
   it should "list open rentals only to the coordinator that opened them" in {
