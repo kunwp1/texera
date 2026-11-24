@@ -73,6 +73,7 @@ class Ec2SiteProvider(settings: Ec2Settings) extends SiteProvider with LazyLoggi
   private val ReadyDir = "/opt/texera"
   private val BundleDir = s"$ReadyDir/amber"
   private val NodeContainer = "texera-site-node"
+  private val LifetimeMarginSeconds = 180L
 
   override def provision(request: ProvisionRequest): SiteMachine = {
     val tags = (settings.tags ++ Map(
@@ -161,7 +162,10 @@ class Ec2SiteProvider(settings: Ec2Settings) extends SiteProvider with LazyLoggi
     s"""#!/bin/bash
        |set -uo pipefail
        |# Lifetime cap first, before anything that can fail, so it is always scheduled.
-       |( sleep ${request.maxLifetime.toSeconds} && shutdown -h now ) &
+       |# The timer starts after billing does, and shutting down takes a while: end early enough
+       |# that the machine never bills past the reservation (price x max hours).
+       |( sleep ${math
+      .max(60L, request.maxLifetime.toSeconds - LifetimeMarginSeconds)} && shutdown -h now ) &
        |
        |install -d -m 700 -o $user -g $user /home/$user/.ssh
        |echo ${shellQuote(request.keys.clientPublicKey.trim)} >> /home/$user/.ssh/authorized_keys

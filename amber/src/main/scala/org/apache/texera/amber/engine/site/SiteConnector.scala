@@ -325,15 +325,22 @@ class SshTunnelConnector extends SiteConnector with LazyLogging {
       provider.nodeCommand(machine, profile, env, spec.engineArgs("127.0.0.1", nodePort))
     logger.info(s"starting site ${spec.siteKey} on ${machine.machineId}, node port $nodePort")
     val session = Ssh.startSession(machine, keys, forwards, command, spec.siteKey, onExit)
-    try peers.values.foreach { other =>
+    // Register and take the others in one step: of two sites starting at once, the second sees
+    // the first and adds the forwards in both directions, so no pair is left unconnected.
+    val others = peers.synchronized {
+      val current = peers.values.toSeq
+      peers.put(spec.siteKey, Peer(machine, keys, nodePort))
+      current
+    }
+    try others.foreach { other =>
       Ssh.addRemoteForward(machine, keys, other.nodePort, deadline)
       Ssh.addRemoteForward(other.machine, other.keys, nodePort, deadline)
     } catch {
       case e: Throwable =>
+        peers.remove(spec.siteKey)
         session.close()
         throw e
     }
-    peers.put(spec.siteKey, Peer(machine, keys, nodePort))
     () => {
       peers.remove(spec.siteKey)
       session.close()

@@ -196,7 +196,7 @@ class SiteUnitSpec extends AnyFlatSpec {
       ec2.userData(
         ProvisionRequest("gpu-small@1", "coord-a", gpuProfile, keys, 3600.seconds, "tailscale up")
       )
-    val cap = script.indexOf("( sleep 3600 && shutdown -h now ) &")
+    val cap = script.indexOf("( sleep 3420 && shutdown -h now ) &")
     assert(cap > 0)
     Seq("install -d", "systemctl restart", "tailscale up", "curl", "docker pull").foreach { step =>
       assert(script.indexOf(step) > cap, s"'$step' must come after the lifetime cap")

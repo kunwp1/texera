@@ -90,7 +90,8 @@ class SpendLedgerSpec extends AnyFlatSpec with BeforeAndAfterAll with MockTexera
     val (short, half, overlong) = (key(), key(), key())
     Seq(short, half, overlong).foreach { k =>
       ledger.reserve(k, "me", None, 1, profile)
-      ledger.launched(k, "m-" + k, start)
+      ledger.launching(k, start)
+      ledger.launched(k, "m-" + k)
     }
     assert(ledger.settle(short, start.plusSeconds(10)).contains(0.1)) // one-minute minimum
     assert(ledger.settle(half, start.plusSeconds(1800)).contains(3.0))
@@ -106,6 +107,21 @@ class SpendLedgerSpec extends AnyFlatSpec with BeforeAndAfterAll with MockTexera
     assert(ledger.settle(k).isEmpty)
     assert(ledger.spent(None) == 0.0)
     assert(ledger.openRentals("me").isEmpty)
+  }
+
+  it should "close rentals of any coordinator once their machines' lifetime is over" in {
+    val ledger = freshLedger(perUser = 100, global = 100)
+    val (old, recent) = (key(), key())
+    ledger.reserve(old, "gone-coordinator", None, 1, profile)
+    ledger.reserve(recent, "me", None, 2, profile)
+    // An hour-long machine is certainly gone two hours after it was reserved.
+    ledger.settleExpired(OffsetDateTime.now().plusHours(2))
+    assert(ledger.openRentals("gone-coordinator").isEmpty)
+    assert(ledger.openRentals("me").isEmpty) // also two hours old by then
+    val fresh = freshLedger(perUser = 100, global = 100)
+    fresh.reserve(key(), "me", None, 3, profile)
+    fresh.settleExpired()
+    assert(fresh.openRentals("me").size == 1)
   }
 
   it should "list open rentals only to the coordinator that opened them" in {

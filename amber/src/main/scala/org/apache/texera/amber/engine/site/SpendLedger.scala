@@ -115,16 +115,24 @@ class SpendLedger(dsl: () => DSLContext, perUserCapUsd: Double, globalCapUsd: Do
       .getOrElse(JBigDecimal.ZERO)
 
   /** The machine is up and billing from now. */
-  def launched(
-      siteKey: String,
-      machineId: String,
-      at: OffsetDateTime = OffsetDateTime.now()
-  ): Unit =
+  /**
+    * A machine is about to be requested: it may bill from now. Recorded before the request, so
+    * a coordinator that dies while the machine starts still leaves the rental charged for its
+    * time, not settled at zero.
+    */
+  def launching(siteKey: String, at: OffsetDateTime = OffsetDateTime.now()): Unit =
+    dsl()
+      .update(SITE_RENTAL)
+      .set(SITE_RENTAL.LAUNCHED_AT, at)
+      .set(SITE_RENTAL.STATUS, SiteRentalStatusEnum.RUNNING)
+      .where(SITE_RENTAL.SITE_KEY.eq(siteKey))
+      .execute()
+
+  /** The machine the rental runs on, once the provider has named it. */
+  def launched(siteKey: String, machineId: String): Unit =
     dsl()
       .update(SITE_RENTAL)
       .set(SITE_RENTAL.MACHINE_ID, machineId)
-      .set(SITE_RENTAL.LAUNCHED_AT, at)
-      .set(SITE_RENTAL.STATUS, SiteRentalStatusEnum.RUNNING)
       .where(SITE_RENTAL.SITE_KEY.eq(siteKey))
       .execute()
 
@@ -163,6 +171,30 @@ class SpendLedger(dsl: () => DSLContext, perUserCapUsd: Double, globalCapUsd: Do
         charged.doubleValue()
       }
     }
+
+  /**
+    * Closes every open rental, of any coordinator, older than its machine's lifetime: the
+    * machine has ended itself by now, so the rental can only be charged its full reservation.
+    * Keeps rentals of coordinators that are gone for good from counting against the caps.
+    */
+  def settleExpired(at: OffsetDateTime = OffsetDateTime.now()): Unit = {
+    import scala.jdk.CollectionConverters._
+    dsl()
+      .selectFrom(SITE_RENTAL)
+      .where(
+        SITE_RENTAL.STATUS
+          .ne(SiteRentalStatusEnum.RELEASED)
+          .and(SITE_RENTAL.PRICE_PER_HOUR_USD.gt(JBigDecimal.ZERO))
+      )
+      .fetch()
+      .asScala
+      .filter { r =>
+        val hours = r.getReservedUsd.divide(r.getPricePerHourUsd, 6, RoundingMode.HALF_UP)
+        val lifetime = Duration.ofSeconds((hours.doubleValue() * 3600).toLong).plusMinutes(10)
+        r.getReservedAt.plus(lifetime).isBefore(at)
+      }
+      .foreach(r => settle(r.getSiteKey, at))
+  }
 
   /** Rentals `owner` (a coordinator) opened and has not closed. */
   def openRentals(owner: String): Seq[OpenRental] = {

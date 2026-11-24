@@ -65,6 +65,8 @@ object SiteOrchestrator extends LazyLogging {
     var started: Boolean = false
     var released: Boolean = false
     var launchedAt: Option[OffsetDateTime] = None
+    // Its node left the cluster unasked: never keep or hand out this lease again.
+    @volatile var lost: Boolean = false
 
     /** Time left before the machine ends itself, or None if it has not launched. */
     def remainingLifetime: Option[JDuration] =
@@ -259,6 +261,7 @@ object SiteOrchestrator extends LazyLogging {
       site.synchronized(site.keys = Some(keys))
       // Charged from just before the launch request: billing starts no earlier than that.
       val launchedAt = OffsetDateTime.now()
+      ledger.launching(site.leaseKey, launchedAt)
       val machine = site.provider.provision(
         ProvisionRequest(
           site.leaseKey,
@@ -271,7 +274,7 @@ object SiteOrchestrator extends LazyLogging {
       )
       // Recorded before anything else can fail, so a failure below still stops this machine.
       site.synchronized(site.machine = Some(machine))
-      ledger.launched(site.leaseKey, machine.machineId, launchedAt)
+      ledger.launched(site.leaseKey, machine.machineId)
       val stillWanted = site.synchronized {
         site.launchedAt = Some(launchedAt)
         site.provisioning = false
@@ -292,6 +295,27 @@ object SiteOrchestrator extends LazyLogging {
             site.leaseKey,
             new IllegalStateException(s"execution site ${site.leaseKey} stopped ($reason)")
           )
+      )
+      // The connector returns once the engine is starting; joining the cluster can still fail
+      // silently (a wrong address, a blocked port). Fail the site if it has not joined in time,
+      // since nothing else would: the scheduler waits for the join without a deadline.
+      timers.schedule(
+        new Runnable {
+          override def run(): Unit =
+            if (ExecutionSites.joinedFuture(site.leaseKey).exists(!_.isCompleted)) {
+              ExecutionSites.failed(
+                site.leaseKey,
+                new IllegalStateException(
+                  s"execution site ${site.leaseKey} did not join the cluster within " +
+                    s"${SiteConfig.joinTimeoutSeconds}s"
+                )
+              )
+              site.lost = true
+              end(site)
+            }
+        },
+        math.max(1L, deadline.timeLeft.toSeconds),
+        TimeUnit.SECONDS
       )
       val keep = site.synchronized {
         site.node = Some(node)
@@ -337,7 +361,7 @@ object SiteOrchestrator extends LazyLogging {
     }
 
   private def worthKeeping(lease: Lease): Boolean =
-    SiteConfig.warmLeaseSeconds > 0 && lease.synchronized {
+    SiteConfig.warmLeaseSeconds > 0 && !lease.lost && lease.synchronized {
       !lease.released && lease.node.isDefined
     } && ExecutionSites.joinedFuture(lease.leaseKey).exists(_.value.exists(_.isSuccess)) &&
       lease.remainingLifetime.exists(
@@ -376,8 +400,16 @@ object SiteOrchestrator extends LazyLogging {
   }
 
   /** A site node left the cluster without being asked to; a warm lease on it is gone. */
-  def nodeLost(leaseKey: String): Unit =
-    warm.remove(leaseKey).foreach { case (lease, timer) => timer.cancel(false); end(lease) }
+  def nodeLost(leaseKey: String): Unit = {
+    // In use: marked lost, so retiring it ends it instead of keeping it warm.
+    leaseOfSite.values.filter(_.leaseKey == leaseKey).foreach(_.lost = true)
+    warm.remove(leaseKey).foreach {
+      case (lease, timer) =>
+        lease.lost = true
+        timer.cancel(false)
+        end(lease)
+    }
+  }
 
   /**
     * Stops the node and the machine and closes the rental. While the machine is still being
@@ -440,6 +472,19 @@ object SiteOrchestrator extends LazyLogging {
       }
     }
 
+  // A coordinator that exits (a computing unit terminated, a restart) stops what it rented,
+  // including warm machines, which exist to outlive runs. Bounded: one stop attempt each.
+  sys.addShutdownHook {
+    (leaseOfSite.values ++ warm.values.map(_._1)).toSeq.distinct.foreach { lease =>
+      val machine = lease.synchronized(lease.machine)
+      val stopped = machine.forall { m =>
+        try { lease.provider.release(m.machineId); true }
+        catch { case NonFatal(_) => false }
+      }
+      if (stopped) quietly(s"settling ${lease.leaseKey} at shutdown")(ledger.settle(lease.leaseKey))
+    }
+  }
+
   /**
     * Stops the machines and closes the rentals this coordinator left behind when it died
     * mid-run. Call once at startup, before the coordinator accepts any run: it treats everything
@@ -448,6 +493,7 @@ object SiteOrchestrator extends LazyLogging {
     */
   def reapOrphans(): Unit = {
     if (!SiteConfig.enabled) return
+    ledger.settleExpired()
     val inUse = (leaseOfSite.values.map(_.leaseKey) ++ warm.keys).toSet
     val stillRunning = providers.values.toSeq.flatMap { provider =>
       try provider.listOwned(owner).filterNot(m => inUse.contains(m.siteKey)).filterNot { orphan =>
