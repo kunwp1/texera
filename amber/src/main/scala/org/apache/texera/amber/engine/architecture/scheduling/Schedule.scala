@@ -34,6 +34,9 @@ case class Schedule(
 
   override def hasNext: Boolean = levelSets.isDefinedAt(currentLevel)
 
+  /** The level `ahead` levels after the next one (0 = the next), without advancing. */
+  def peek(ahead: Int = 0): Set[Region] = levelSets.getOrElse(currentLevel + ahead, Set.empty)
+
   override def next(): Set[Region] = {
     val regions = levelSets(currentLevel)
     currentLevel += 1

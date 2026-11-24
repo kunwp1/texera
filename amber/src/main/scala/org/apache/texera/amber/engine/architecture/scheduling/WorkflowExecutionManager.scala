@@ -30,7 +30,16 @@ import org.apache.texera.amber.engine.architecture.common.{
 import org.apache.texera.amber.engine.architecture.coordinator.CoordinatorConfig
 import org.apache.texera.amber.engine.architecture.coordinator.ExecutionStateUpdate
 import org.apache.texera.amber.engine.architecture.coordinator.execution.WorkflowExecution
+import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
+  AsyncRPCContext,
+  EmptyRequest
+}
+import org.apache.texera.amber.engine.architecture.rpc.coordinatorservice.CoordinatorServiceGrpc.METHOD_COORDINATOR_INITIATE_ADVANCE_REGION_EXECUTIONS
 import org.apache.texera.amber.engine.common.rpc.AsyncRPCClient
+import org.apache.texera.amber.engine.common.rpc.AsyncRPCClient.ControlInvocation
+import org.apache.texera.amber.engine.common.virtualidentity.util.SELF
+import org.apache.texera.amber.engine.site.{SiteOrchestrator, SiteScheduling}
+import org.apache.texera.common.config.SiteConfig
 
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.collection.mutable
@@ -50,6 +59,14 @@ class WorkflowExecutionManager(
   private val completionNotified: AtomicBoolean = new AtomicBoolean(false)
 
   @transient var actorRefService: PekkoActorRefMappingService = _
+
+  // Rents execution sites ahead of the levels that need them and holds back a level until its
+  // sites have joined, without ever blocking the coordinator on a booting machine.
+  @transient private lazy val siteScheduling = new SiteScheduling(
+    SiteOrchestrator.startRenting,
+    SiteOrchestrator.releaseSite,
+    SiteConfig.perRegionRental
+  )
 
   def setupActorRefService(actorRefService: PekkoActorRefMappingService): Unit = {
     this.actorRefService = actorRefService
@@ -140,7 +157,37 @@ class WorkflowExecutionManager(
       return Future.Unit
     }
 
-    // All existing regions are completed. Start the next region (if any).
+    // All existing regions are completed. Release the sites no remaining region needs, start
+    // renting the next levels' sites, and hold back the next level until its sites have joined:
+    // when they have, the scheduler is asked to advance again.
+    siteScheduling.releaseFinished(
+      schedule,
+      region =>
+        workflowExecution.hasRegionExecution(region.id) &&
+          workflowExecution.getRegionExecution(region.id).isCompleted
+    )
+    if (schedule.hasNext) {
+      siteScheduling.rentAhead(schedule)
+      val notReady = siteScheduling.notReady(schedule)
+      if (notReady.nonEmpty) {
+        siteScheduling.waitThenRetry(
+          notReady,
+          () =>
+            actorService.self.tell(
+              ControlInvocation(
+                METHOD_COORDINATOR_INITIATE_ADVANCE_REGION_EXECUTIONS,
+                EmptyRequest(),
+                AsyncRPCContext(SELF, SELF),
+                0
+              ),
+              actorService.self
+            )
+        )
+        return Future.Unit
+      }
+    }
+
+    // Start the next region (if any).
     val nextRegions = if (!schedule.hasNext) Set.empty[Region] else schedule.next()
     if (nextRegions.isEmpty) {
       if (workflowExecution.isCompleted && completionNotified.compareAndSet(false, true)) {

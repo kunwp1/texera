@@ -84,6 +84,14 @@ object SiteConfig {
   val masterHostname: String = conf.getString("master-hostname")
   val owner: String = conf.getString("owner")
   val joinTimeoutSeconds: Int = conf.getInt("join-timeout-seconds")
+  val perRegionRental: Boolean = conf.getString("provision") match {
+    case "per-region" => true
+    case "at-start"   => false
+    case other =>
+      throw new IllegalArgumentException(
+        s"site.provision must be per-region or at-start, not $other"
+      )
+  }
   val spendCapPerUserUsd: Double = conf.getDouble("spend-cap-usd.per-user")
   val spendCapGlobalUsd: Double = conf.getDouble("spend-cap-usd.global")
 

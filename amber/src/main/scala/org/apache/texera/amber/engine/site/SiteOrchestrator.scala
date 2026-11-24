@@ -54,7 +54,10 @@ object SiteOrchestrator extends LazyLogging {
     var machine: Option[SiteMachine] = None
     var node: Option[RunningNode] = None
     var keys: Option[SiteKeys] = None
-    var provisioning: Boolean = true
+    // A machine is being launched: nothing to stop yet, and the rental cannot be settled.
+    var provisioning: Boolean = false
+    // Whether bringing the machine up has begun; the scheduler starts it when it is needed.
+    var started: Boolean = false
     var released: Boolean = false
     var launchedAt: Option[OffsetDateTime] = None
   }
@@ -201,12 +204,20 @@ object SiteOrchestrator extends LazyLogging {
     sitesByExecution.put(executionId, sites.toSeq)
     sites.foreach { site =>
       ExecutionSites.expect(site.siteKey)
-      pool.submit(new Runnable { override def run(): Unit = bringUp(site) })
+      // Renting per region: the scheduler starts each machine one level before the level that
+      // needs it (startRenting). Otherwise every machine starts now, with the run.
+      if (!SiteConfig.perRegionRental) startRenting(site.siteKey)
     }
   }
 
   private def bringUp(site: ActiveSite): Unit = {
     val deadline = SiteConfig.joinTimeoutSeconds.seconds.fromNow
+    // Released before its turn came: never launch it, just close the rental.
+    val cancelled = site.synchronized {
+      if (site.released) site.provisioning = false
+      site.released
+    }
+    if (cancelled) return teardown(site)
     try {
       val keys = SiteKeys.generate()
       site.synchronized(site.keys = Some(keys))
@@ -259,6 +270,29 @@ object SiteOrchestrator extends LazyLogging {
         teardown(site)
     }
   }
+
+  private def find(siteKey: String): Option[ActiveSite] =
+    sitesByExecution.values.flatten.find(_.siteKey == siteKey)
+
+  /** Starts bringing the site's machine up, if it has not started yet. Returns at once. */
+  def startRenting(siteKey: String): Unit =
+    find(siteKey).foreach { site =>
+      val start = site.synchronized {
+        val first = !site.started && !site.released
+        site.started = true
+        if (first) site.provisioning = true
+        first
+      }
+      if (start) pool.submit(new Runnable { override def run(): Unit = bringUp(site) })
+    }
+
+  /** Tears down one site whose regions have all finished, before the execution ends. */
+  def releaseSite(siteKey: String): Unit =
+    find(siteKey).foreach { site =>
+      site.synchronized(site.released = true)
+      ExecutionSites.releasing(siteKey)
+      pool.submit(new Runnable { override def run(): Unit = teardown(site) })
+    }
 
   /** Tears down every site of the execution. Idempotent. */
   def release(executionId: ExecutionIdentity): Unit =
