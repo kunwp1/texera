@@ -313,6 +313,8 @@ async function executeWorkflowHttp(
       },
       body: JSON.stringify(request),
       signal: options.abortSignal,
+      // Bun's fetch gives up after 300 s by default; the execution's own timeoutSeconds bounds it.
+      timeout: false,
     });
 
     if (!response.ok) {
