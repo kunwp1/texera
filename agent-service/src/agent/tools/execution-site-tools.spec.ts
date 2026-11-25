@@ -18,7 +18,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { filterSites } from "./execution-site-tools";
+import { filterSites, formatMenu } from "./execution-site-tools";
 import { WorkflowState } from "../workflow-state";
 
 const site = (name: string, description: string, gpu: boolean, pricePerHourUsd: number) => ({
@@ -51,6 +51,21 @@ describe("filterSites", () => {
   test("filters by GPU and by price", () => {
     expect(filterSites(SITES, { gpuOnly: true }).map(s => s.name)).toEqual(["g5.xlarge", "p4d.24xlarge"]);
     expect(filterSites(SITES, { gpuOnly: true, maxPricePerHourUsd: 2 }).map(s => s.name)).toEqual(["g5.xlarge"]);
+  });
+});
+
+describe("formatMenu", () => {
+  test("puts every listed site, the budget and the assignments on one line", () => {
+    const state = new WorkflowState();
+    state.setOperatorSite("op1", "g5.xlarge");
+    const menu = formatMenu({ enabled: true, sites: SITES, remainingBudgetUsd: 7.5 }, state, { gpuOnly: true });
+    // The agent's history keeps only the first line of a past tool result.
+    expect(menu).not.toContain("\n");
+    expect(menu).toContain("Showing 1-2 of 2 matching");
+    expect(menu).toContain("g5.xlarge (1x NVIDIA A10G (24 GiB each), 4 vCPU; $1.006/hour");
+    expect(menu).toContain("p4d.24xlarge");
+    expect(menu).toContain("Remaining budget: $7.50.");
+    expect(menu).toContain("Currently assigned: op1 -> g5.xlarge.");
   });
 });
 

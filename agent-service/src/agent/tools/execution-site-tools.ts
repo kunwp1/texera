@@ -56,32 +56,34 @@ export function filterSites(sites: ExecutionSite[], filter: SiteFilter): Executi
   );
 }
 
-function formatMenu(menu: ExecutionSiteMenu, workflowState: WorkflowState, filter: SiteFilter): string {
+/**
+ * The menu as a single line: the agent's history keeps only the first line of a past tool
+ * result, so a multi-line menu would be lost after the turn that listed it.
+ */
+export function formatMenu(menu: ExecutionSiteMenu, workflowState: WorkflowState, filter: SiteFilter): string {
   if (!menu.enabled) return "Execution sites are not enabled on this deployment.";
   const matching = filterSites(menu.sites, filter);
   const offset = Math.max(0, filter.offset ?? 0);
   const page = matching.slice(offset, offset + Math.max(1, filter.limit ?? DEFAULT_LIMIT));
-  const lines = page.map(
+  const sites = page.map(
     s =>
-      `- ${s.name}: ${s.description}; $${s.pricePerHourUsd.toFixed(3)}/hour, ` +
-      `at most ${s.maxHours} hour(s) per run (reserved up front: $${(s.pricePerHourUsd * s.maxHours).toFixed(2)})`
+      `${s.name} (${s.description}; $${s.pricePerHourUsd.toFixed(3)}/hour, at most ${s.maxHours} hour(s) per run, ` +
+      `reserved up front: $${(s.pricePerHourUsd * s.maxHours).toFixed(2)})`
   );
   const assigned = Object.entries(workflowState.getSettings().operatorSites ?? {}).map(
-    ([op, site]) => `- ${op} -> ${site}`
+    ([op, site]) => `${op} -> ${site}`
   );
   const shown =
     page.length === 0
       ? `No execution site matches (of ${menu.sites.length} in all).`
       : `Showing ${offset + 1}-${offset + page.length} of ${matching.length} matching ` +
-        `(of ${menu.sites.length} in all); use offset to see more, or query/gpuOnly/maxPricePerHourUsd to narrow.`;
+        `(of ${menu.sites.length} in all; use offset to see more, or query/gpuOnly/maxPricePerHourUsd to narrow): ` +
+        `${sites.join("; ")}.`;
   return [
-    "Execution sites (rented machines an operator can run on; the rest of the workflow stays where it is):",
-    shown,
-    ...lines,
-    `Remaining budget: $${menu.remainingBudgetUsd.toFixed(2)}`,
-    assigned.length ? "Currently assigned:" : "No operator is assigned to an execution site.",
-    ...assigned,
-  ].join("\n");
+    `Execution sites (rented machines an operator can run on; the rest of the workflow stays where it is). ${shown}`,
+    `Remaining budget: $${menu.remainingBudgetUsd.toFixed(2)}.`,
+    assigned.length ? `Currently assigned: ${assigned.join(", ")}.` : "No operator is assigned to an execution site.",
+  ].join(" ");
 }
 
 /** Lists the machines operators can be sent to, their prices and the remaining budget. */
