@@ -46,6 +46,12 @@ class SiteConfigSpec extends AnyFlatSpec {
     assert(SiteConfig.profile("no-such-site").isEmpty)
   }
 
+  it should "offer Arm machines only when there is an Arm node image, and no Arm GPUs" in {
+    val arm = SiteConfig.profiles.filter(_.architecture == "arm64")
+    assert(arm.isEmpty || SiteConfig.nodeArmImage.nonEmpty)
+    assert(!arm.exists(_.gpu))
+  }
+
   "SiteConfig.parseTags" should "read comma-separated key=value pairs" in {
     assert(SiteConfig.parseTags("") == Map.empty)
     assert(SiteConfig.parseTags("a=1, b = two ,") == Map("a" -> "1", "b" -> "two"))

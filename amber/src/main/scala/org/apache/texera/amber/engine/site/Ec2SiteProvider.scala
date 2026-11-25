@@ -45,7 +45,7 @@ import scala.jdk.CollectionConverters._
 final case class Ec2Settings(
     region: String,
     amiId: String,
-    // Machine image for Arm (Graviton) profiles; the node images are multi-arch.
+    // Machine image for Arm (Graviton) profiles.
     armAmiId: String,
     subnetId: String,
     securityGroupId: String,
@@ -54,6 +54,8 @@ final case class Ec2Settings(
     tags: Map[String, String],
     cpuImage: String,
     gpuImage: String,
+    // Node image for Arm CPU profiles.
+    armImage: String,
     bundleUrl: () => String,
     // A URL to load a node image from, when images come as archives instead of from a registry.
     imageUrl: String => Option[String] = _ => None
@@ -226,7 +228,9 @@ class Ec2SiteProvider(settings: Ec2Settings) extends SiteProvider with LazyLoggi
     }
 
   private def imageFor(profile: SiteProfile): String =
-    if (profile.gpu) settings.gpuImage else settings.cpuImage
+    if (profile.gpu) settings.gpuImage
+    else if (profile.architecture == "arm64") settings.armImage
+    else settings.cpuImage
 
   override def release(machineId: String): Unit =
     try ec2.terminateInstances(TerminateInstancesRequest.builder().instanceIds(machineId).build())

@@ -184,6 +184,7 @@ class SiteUnitSpec extends AnyFlatSpec {
         Map.empty,
         "img:cpu",
         "img:gpu",
+        "img:arm",
         () => "https://bundle"
       )
     )
@@ -217,6 +218,14 @@ class SiteUnitSpec extends AnyFlatSpec {
         .nodeCommand(SiteMachine("i-1", "h", 22, "ubuntu", "sudo"), cpuProfile, Map.empty, args)
         .contains("--gpus")
     )
+  }
+
+  it should "run each profile's own node image" in {
+    val machine = SiteMachine("i-1", "h", 22, "ubuntu", "sudo")
+    def image(p: SiteProfile) = ec2.nodeCommand(machine, p, Map.empty, Seq.empty)
+    assert(image(gpuProfile).contains("'img:gpu'"))
+    assert(image(cpuProfile).contains("'img:cpu'"))
+    assert(image(cpuProfile.copy(architecture = "arm64")).contains("'img:arm'"))
   }
 
   it should "pass the node's settings by name, never by value on the command line" in {

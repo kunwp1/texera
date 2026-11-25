@@ -101,6 +101,7 @@ object SiteConfig {
 
   val nodeImage: String = conf.getString("node.image")
   val nodeGpuImage: String = conf.getString("node.gpu-image")
+  val nodeArmImage: String = conf.getString("node.arm-image")
   val nodeBundleDir: String = conf.getString("node.bundle-dir")
   val nodeBundleS3Uri: String = conf.getString("node.bundle-s3-uri")
   val nodeImageArchiveS3Uri: String = conf.getString("node.image-archive-s3-uri")
@@ -138,6 +139,14 @@ object SiteConfig {
       )
     )
     .toSeq
+    .filter(runnable)
+
+  /**
+    * Whether a node image exists for the profile's machine: Arm needs the Arm image, and there
+    * is no Arm build of the GPU image.
+    */
+  private def runnable(p: SiteProfile): Boolean =
+    p.architecture != "arm64" || (nodeArmImage.nonEmpty && !p.gpu)
 
   def profile(name: String): Option[SiteProfile] = profiles.find(_.name == name)
 

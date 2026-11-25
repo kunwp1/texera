@@ -132,6 +132,7 @@ object SiteOrchestrator extends LazyLogging {
         tags = SiteConfig.ec2Tags,
         cpuImage = SiteConfig.nodeImage,
         gpuImage = SiteConfig.nodeGpuImage,
+        armImage = SiteConfig.nodeArmImage,
         bundleUrl = () => {
           require(
             SiteConfig.nodeBundleS3Uri.nonEmpty,
