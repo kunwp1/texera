@@ -604,7 +604,15 @@ export class CheckedOffload {
         { ...config, executionTimeoutMs: RUN_TIMEOUT_MS, maxOperatorResultCellCharLimit: 4000 },
         buildLogicalPlan(this.ws, [consumerId!, ids.check]),
         this.ws.getSettings(),
-        { abortSignal, executionName: `checked-offload-${rec.id}` }
+        {
+          abortSignal,
+          executionName: `checked-offload-${rec.id}`,
+          // the browser hears nothing from a background run, so the view carries its progress
+          onProgress: p => {
+            rec.progress = p;
+            this.hooks.onChange?.();
+          },
+        }
       );
     } finally {
       release();

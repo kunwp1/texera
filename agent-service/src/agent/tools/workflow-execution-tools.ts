@@ -378,7 +378,7 @@ export async function executeWorkflowHttp(
   config: ExecutionConfig,
   logicalPlan: LogicalPlan,
   settings: WorkflowSettings,
-  options: { abortSignal?: AbortSignal; executionName?: string } = {}
+  options: ExecutionOptions = {}
 ): Promise<WorkflowExecutionSummary> {
   const url = executionRunUrl(config);
   const timeoutSeconds = config.executionTimeoutMs
@@ -432,16 +432,32 @@ export async function executeWorkflowHttp(
  * engine too (a sync run keeps going when its caller goes away). On abort it cancels the job and returns the result
  * the engine reports for the killed run.
  */
+/** One operator's progress in a running background run, as the engine reports it. */
+export interface OperatorProgress {
+  state: string;
+  inputRows: number;
+  outputRows: number;
+}
+
+export interface ExecutionOptions {
+  abortSignal?: AbortSignal;
+  executionName?: string;
+  /** called with every operator's progress while a background run runs (a sync run reports none) */
+  onProgress?: (progress: Record<string, OperatorProgress>) => void;
+}
+
 export async function executeWorkflowCancellable(
   config: ExecutionConfig,
   logicalPlan: LogicalPlan,
   settings: WorkflowSettings,
-  options: { abortSignal?: AbortSignal; executionName?: string } = {}
+  options: ExecutionOptions = {}
 ): Promise<WorkflowExecutionSummary> {
   const { requestJson } = await import("../../api/execution-site-api");
   const timeoutSeconds = Math.ceil((config.executionTimeoutMs ?? DEFAULT_AGENT_SETTINGS.executionTimeoutMs) / 1000);
   const request = buildExecutionRequest(config, logicalPlan, settings, timeoutSeconds, options.executionName);
-  type Status = { jobId: string; result?: unknown };
+  type Status = { jobId: string; progress?: Record<string, OperatorProgress> | null; result?: unknown };
+  // with a progress listener, poll every 2 s so the UI follows the run; without one, long polls are enough
+  const wait = options.onProgress ? 2 : 20;
   try {
     let status = await requestJson<Status>(executionRunUrl(config, "background"), config.userToken, {
       method: "POST",
@@ -457,7 +473,10 @@ export async function executeWorkflowCancellable(
     options.abortSignal?.addEventListener("abort", cancel, { once: true });
     if (options.abortSignal?.aborted) cancel();
     try {
-      while (!status.result) status = await requestJson<Status>(`${url}?waitSeconds=20`, config.userToken);
+      while (!status.result) {
+        status = await requestJson<Status>(`${url}?waitSeconds=${wait}`, config.userToken);
+        if (status.progress && !status.result) options.onProgress?.(status.progress);
+      }
     } finally {
       options.abortSignal?.removeEventListener("abort", cancel);
     }

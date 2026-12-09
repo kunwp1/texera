@@ -246,6 +246,8 @@ export interface EditRecord {
     /** the link that carries rows to the rented machine */
     uplink?: string;
   };
+  /** the engine's latest progress for each operator of the running try (rows in and out, state), by operator id */
+  progress?: Record<string, { state: string; inputRows: number; outputRows: number }>;
   /** what the engine told the agent about this try, word for word */
   feedback?: string;
   /** the earlier try on the same operator that this one answers */

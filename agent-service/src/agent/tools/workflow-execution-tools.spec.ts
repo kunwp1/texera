@@ -20,6 +20,7 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
   executeOperatorAndFormat,
+  executeWorkflowCancellable,
   limitSources,
   createEstimateOperatorPerformanceTool,
   createExecuteOperatorTool,
@@ -1107,5 +1108,31 @@ describe("siteLossNote", () => {
   test("says nothing for a run on the default computing unit or another error", () => {
     expect(siteLossNote(lost, { operatorSites: {} }, 3555)).toBe("");
     expect(siteLossNote([makeFatal("boom")], { operatorSites: { op: "g4dn.xlarge" } }, 10)).toBe("");
+  });
+});
+
+describe("executeWorkflowCancellable progress", () => {
+  test("reports each operator's progress while the background run runs, polling every 2 s", async () => {
+    const urls: string[] = [];
+    const replies = [
+      { jobId: "j1" },
+      { jobId: "j1", progress: { op1: { state: "Running", inputRows: 10, outputRows: 0 } } },
+      { jobId: "j1", progress: { op1: { state: "Running", inputRows: 25, outputRows: 5 } } },
+      { jobId: "j1", progress: null, result: { state: "Completed", operators: {} } },
+    ];
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (url: string) => {
+      urls.push(String(url));
+      return new Response(JSON.stringify(replies.shift()), { status: 200 });
+    }) as unknown as typeof fetch);
+    const seen: number[] = [];
+    try {
+      await executeWorkflowCancellable(makeConfig(), { operators: [], links: [] } as never, {} as never, {
+        onProgress: p => seen.push(p.op1.inputRows),
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    expect(seen).toEqual([10, 25]);
+    expect(urls.slice(1).every(u => u.endsWith("waitSeconds=2"))).toBe(true);
   });
 });

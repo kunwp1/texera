@@ -30,7 +30,7 @@ import { AgentService } from "../../../service/agent/agent.service";
 import { CheckedOffloadService } from "../../../service/agent/checked-offload.service";
 import { CheckedOffloadView, EditRecord, PricedPlan } from "../../../service/agent/checked-offload-types";
 import { WorkflowStatusService } from "../../../service/workflow-status/workflow-status.service";
-import { OperatorState, OperatorStatistics } from "../../../types/execute-workflow.interface";
+import { OperatorRuntimeStatus, OperatorState, OperatorStatistics } from "../../../types/execute-workflow.interface";
 import { WorkflowActionService } from "../../../service/workflow-graph/model/workflow-action.service";
 import { JointUIService } from "../../../service/joint-ui/joint-ui.service";
 
@@ -139,7 +139,9 @@ export class OffloadRunDockComponent implements OnInit, OnDestroy {
     const wid = this.workflowActionService.getWorkflowMetadata()?.wid;
     this.agentService.getAllAgents().subscribe({
       next: agents => {
-        const mine = agents.filter(a => wid === undefined || a.delegate?.workflowId === undefined || a.delegate.workflowId === wid);
+        const mine = agents.filter(
+          a => wid === undefined || a.delegate?.workflowId === undefined || a.delegate.workflowId === wid
+        );
         const id = mine[mine.length - 1]?.id;
         if (id && id !== this.agentId) this.watch(id);
       },
@@ -150,15 +152,46 @@ export class OffloadRunDockComponent implements OnInit, OnDestroy {
   private watch(id: string): void {
     this.agentId = id;
     this.watchSub?.unsubscribe();
-    this.watchSub = this.checkedOffload.watch(id, () => true).subscribe(p => {
-      if (!p.view) return;
-      if (p.view.now !== undefined) this.offset = p.view.now - Date.now();
-      const firstTry = !this.view?.edits.length && p.view.edits.length;
-      this.view = p.view;
-      if (firstTry) this.open = true;
-      this.drawCanvas();
-      this.cdr.markForCheck();
-    });
+    this.watchSub = this.checkedOffload
+      .watch(id, () => true)
+      .subscribe(p => {
+        if (!p.view) return;
+        if (p.view.now !== undefined) this.offset = p.view.now - Date.now();
+        const firstTry = !this.view?.edits.length && p.view.edits.length;
+        this.view = p.view;
+        if (firstTry) this.open = true;
+        this.drawCanvas();
+        this.showProgress();
+        this.cdr.markForCheck();
+      });
+  }
+
+  /**
+   * The agent's runs are background runs, whose statistics never reach this browser's websocket; the engine's view
+   * carries them instead. Feeding them through the status service fills the lanes here and the row counts on the
+   * canvas the same way a run started from the canvas would.
+   */
+  private showProgress(): void {
+    const rec = this.tries().find(t => t.status === "running" && t.progress);
+    if (!rec?.progress) return;
+    const graph = this.workflowActionService.getTexeraGraph();
+    const known = Object.values(OperatorState) as string[];
+    const status: Record<string, OperatorRuntimeStatus> = {};
+    for (const [id, p] of Object.entries(rec.progress)) {
+      if (!graph.hasOperator(id)) continue;
+      const op = graph.getOperator(id);
+      // the engine reports totals only, so per-port labels are written just for operators with one port of that kind
+      const onePort = (ports: number, rows: number) => (ports === 1 ? { "0": rows } : undefined);
+      status[id] = {
+        operatorState: known.includes(p.state) ? (p.state as OperatorState) : OperatorState.Running,
+        aggregatedInputRowCount: p.inputRows,
+        aggregatedOutputRowCount: p.outputRows,
+        inputPortMetrics: onePort(op.inputPorts.length, p.inputRows),
+        outputPortMetrics: onePort(op.outputPorts.length, p.outputRows),
+        ...(id === rec.placedIds?.candidate && rec.site ? { numWorkers: rec.site.vcpus } : {}),
+      };
+    }
+    this.status.setExternalStatus(status);
   }
 
   /**
@@ -187,7 +220,11 @@ export class OffloadRunDockComponent implements OnInit, OnDestroy {
     mark(ids.candidate, this.where(rec), rec.site ? PLACE.cloud : PLACE.here);
     mark(ids.check, "on this computer", PLACE.here);
     const g = this.gate(rec);
-    mark(ids.gate, g === "released" ? "released the output" : "holding the output", g === "released" ? PLACE.released : PLACE.held);
+    mark(
+      ids.gate,
+      g === "released" ? "released the output" : "holding the output",
+      g === "released" ? PLACE.released : PLACE.held
+    );
     if (ids.uplink && rec.site) this.jointUI.showLinkCrossesNetwork(paper, ids.uplink, PLACE.cloud.ink);
   }
 
@@ -199,7 +236,10 @@ export class OffloadRunDockComponent implements OnInit, OnDestroy {
 
   /** an operator's name as the canvas shows it */
   private nameOf(id: string | undefined, fallback: string): string {
-    const op = id && this.workflowActionService.getTexeraGraph().hasOperator(id) ? this.workflowActionService.getTexeraGraph().getOperator(id) : undefined;
+    const op =
+      id && this.workflowActionService.getTexeraGraph().hasOperator(id)
+        ? this.workflowActionService.getTexeraGraph().getOperator(id)
+        : undefined;
     return op?.customDisplayName ?? fallback;
   }
 
@@ -303,7 +343,9 @@ export class OffloadRunDockComponent implements OnInit, OnDestroy {
   /** what the engine measured on a cut's front part, when it is what made the plan miss */
   measured(rec: EditRecord): string | undefined {
     const m = rec.ledger.find(l => l.what.startsWith("Measured:"));
-    return m && m.tone === "bad" ? `${m.what.replace("Measured: the", "The")}, so the uplink cannot carry it in time.` : undefined;
+    return m && m.tone === "bad"
+      ? `${m.what.replace("Measured: the", "The")}, so the uplink cannot carry it in time.`
+      : undefined;
   }
 
   gate(rec: EditRecord): Gate {
@@ -327,9 +369,15 @@ export class OffloadRunDockComponent implements OnInit, OnDestroy {
         return `The check passed, so the output went on to ${this.consumerName(rec)}.`;
       case "dropped":
         if (rec.status === "stopped") return "You stopped the run, so the gate released nothing.";
-        return c?.error ? "The rewrite failed on the check sample, so its output was dropped." : `${c?.outputsChanged} of ${c?.outputsCompared} keyphrase counts differ from the operator as written. Nothing reached you.`;
+        return c?.error
+          ? "The rewrite failed on the check sample, so its output was dropped."
+          : `${c?.outputsChanged} of ${c?.outputsCompared} keyphrase counts differ from the operator as written. Nothing reached you.`;
       default:
-        return rec.status === "declined" ? "Declined before anything ran." : rec.status === "waiting-for-user" ? "The engine is asking you first." : "Not started.";
+        return rec.status === "declined"
+          ? "Declined before anything ran."
+          : rec.status === "waiting-for-user"
+            ? "The engine is asking you first."
+            : "Not started.";
     }
   }
 
@@ -412,7 +460,13 @@ export class OffloadRunDockComponent implements OnInit, OnDestroy {
         ? this.bar(rec, 0, end, "cloud", "")
         : [
             ...(rec.site ? this.bar(rec, 0, s.candFirstIn, "boot", "starting") : []),
-            ...this.bar(rec, s.candFirstIn, s.candDone ?? (live ? undefined : end), "cloud", rec.site ? `${rec.site.vcpus} workers` : "candidate"),
+            ...this.bar(
+              rec,
+              s.candFirstIn,
+              s.candDone ?? (live ? undefined : end),
+              "cloud",
+              rec.site ? `${rec.site.vcpus} workers` : "candidate"
+            ),
           ],
       note: rec.site ? `${rec.site.vcpus} vCPUs, $${rec.site.pricePerHour.toFixed(2)}/h` : "rehearsal on this computer",
       op: ids?.candidate,
@@ -426,7 +480,13 @@ export class OffloadRunDockComponent implements OnInit, OnDestroy {
       where: "this computer",
       place: "check",
       bars: [
-        ...this.bar(rec, sampleAt, sampleEnd ?? (live ? undefined : end), c ? (c.verdict === "pass" ? "pass" : "fail") : "check", "sample"),
+        ...this.bar(
+          rec,
+          sampleAt,
+          sampleEnd ?? (live ? undefined : end),
+          c ? (c.verdict === "pass" ? "pass" : "fail") : "check",
+          "sample"
+        ),
         ...(c?.witness?.rows && !c.stoppedEarly && end !== undefined
           ? this.bar(rec, Math.max(end - 2, sampleEnd ?? 0), end, "pass", "witnesses")
           : []),
@@ -470,7 +530,8 @@ export class OffloadRunDockComponent implements OnInit, OnDestroy {
     if (!ts.length) return 0;
     const start = ts[0].runStartedAt!;
     const rel = ts.find(t => t.status === "admitted");
-    const end = rel?.verdictAt ?? (ts.some(t => t.status === "running") ? this.now() : ts[ts.length - 1].verdictAt ?? start);
+    const end =
+      rel?.verdictAt ?? (ts.some(t => t.status === "running") ? this.now() : (ts[ts.length - 1].verdictAt ?? start));
     return Math.max(0, (end - start) / 1000);
   }
 
