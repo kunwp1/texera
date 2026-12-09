@@ -17,6 +17,9 @@
  * under the License.
  */
 
+// Status: parked research tool (an auditor model judges result rows against the user's intent); on only when
+// settings.intentAudit is true.
+
 import { z } from "zod";
 import { generateText, tool, type LanguageModel } from "ai";
 import type { WorkflowState } from "../workflow-state";

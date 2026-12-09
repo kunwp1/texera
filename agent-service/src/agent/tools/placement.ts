@@ -17,6 +17,8 @@
  * under the License.
  */
 
+// Status: experimental. Picks where a speculative or background run goes from past run stats; used by speculation.ts.
+
 import type { WorkflowState } from "../workflow-state";
 import type { OperatorRunStats } from "../../types/execution";
 import type { WorkflowSettings } from "../../types/workflow";

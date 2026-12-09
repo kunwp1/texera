@@ -17,6 +17,9 @@
  * under the License.
  */
 
+// Status: parked research tool. Rents EC2 machines directly (no engine-owned check); on only when SCALE_OUT_CLOUD is
+// set. Checked Offload (../checked-offload) is the current path onto rented machines.
+
 import { z } from "zod";
 import { generateText, tool, type LanguageModel } from "ai";
 import type { LogicalPlan } from "../../api/execution-api";

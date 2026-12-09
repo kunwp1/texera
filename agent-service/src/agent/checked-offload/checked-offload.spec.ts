@@ -35,7 +35,7 @@ import {
   makeReads,
 } from "./demo";
 import { FRONT_PROBE, fill } from "./engine-ops";
-import { COUNT_KEYPHRASES, EXTRACT_KEYPHRASES, KP_BACK, KP_FRONT } from "./keyphrases";
+import { ABSTRACTS_PATH, COUNT_KEYPHRASES, EXTRACT_KEYPHRASES, KP_BACK, KP_FRONT } from "./keyphrases";
 import { DEFAULT_TERMS, plan, uplinkVcpuCap, DEFAULT_CATALOG } from "./planner";
 import { keyCompleteSample, missBound, planSample, uniformSample } from "./sampler";
 import type { Edit, OperatorProfile, SampleSpec } from "./types";
@@ -226,7 +226,7 @@ describe("the check inside the engine (C3), run as the engine wires it", () => {
 });
 
 describe("the keyphrase story on real PubMed abstracts", () => {
-  const path = "/Users/kunwoopark/data/pubmed-demo/abstracts.jsonl";
+  const path = ABSTRACTS_PATH;
   const have = existsSync(path);
   const rows = have
     ? readFileSync(path, "utf8")
@@ -368,7 +368,7 @@ print(json.dumps(list(ns["GenerateOperator"]().produce())[0]))
 }
 
 describe("measuring a cut's front part before planning", () => {
-  const path = "/Users/kunwoopark/data/pubmed-demo/abstracts.jsonl";
+  const path = ABSTRACTS_PATH;
   const have = existsSync(path);
   const rows = have
     ? readFileSync(path, "utf8")
@@ -482,13 +482,23 @@ describe("the verdict of a check that stopped the run", () => {
 describe("only checked edits change what feeds the user's result", () => {
   const ws = new WorkflowState();
   const add = (id: string, code: string) =>
-    ws.addOperator({ operatorID: id, operatorType: "PythonUDFV2", operatorProperties: { code }, inputPorts: [], outputPorts: [] } as any);
+    ws.addOperator({
+      operatorID: id,
+      operatorType: "PythonUDFV2",
+      operatorProperties: { code },
+      inputPorts: [],
+      outputPorts: [],
+    } as any);
   add("src", "source");
   add("slow", "slow code");
   add("count", "def region_output(rows):\n    return {}");
   add("side", "a side branch");
   const link = (a: string, b: string) =>
-    ws.addLink({ linkID: `${a}-${b}`, source: { operatorID: a, portID: "output-0" }, target: { operatorID: b, portID: "input-0" } });
+    ws.addLink({
+      linkID: `${a}-${b}`,
+      source: { operatorID: a, portID: "output-0" },
+      target: { operatorID: b, portID: "input-0" },
+    });
   link("src", "slow");
   link("slow", "count");
   const co = new CheckedOffload(ws, () => undefined as any);

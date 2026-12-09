@@ -17,6 +17,9 @@
  * under the License.
  */
 
+// Status: experimental. Starts full runs of the heaviest operator before the agent asks; only active under the
+// fixed-rules-background execution policy with settings.speculation on.
+
 import { z } from "zod";
 import { tool } from "ai";
 import type { WorkflowState } from "../workflow-state";

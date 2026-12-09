@@ -17,12 +17,18 @@
  * under the License.
  */
 
+import { homedir } from "os";
+import { join } from "path";
+
 // The demo workflow: PubMed abstracts -> Extract keyphrases -> Count keyphrases. The extractor is a single-threaded,
 // pure-Python TextRank whose word weights use the corpus IDF, so it keeps state across every abstract it sees: run on
 // many workers as written, each worker's IDF comes from its own share and the counts change.
 
-/** Where the flattened abstracts live on the computing unit's machine (one JSON object per line: pmid, text). */
-export const ABSTRACTS_PATH = process.env.CO_ABSTRACTS ?? "/Users/kunwoopark/data/pubmed-demo/abstracts.jsonl";
+/**
+ * Where the flattened abstracts live on the computing unit's machine (one JSON object per line: pmid, text). Set
+ * CO_ABSTRACTS to point elsewhere; the default is ~/data/pubmed-demo/abstracts.jsonl.
+ */
+export const ABSTRACTS_PATH = process.env.CO_ABSTRACTS ?? join(homedir(), "data", "pubmed-demo", "abstracts.jsonl");
 
 export function abstractsSource(path = ABSTRACTS_PATH, limit = 0): string {
   return `from pytexera import *

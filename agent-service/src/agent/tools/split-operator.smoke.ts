@@ -15,11 +15,24 @@ const t = createSplitOperatorTool({
   getConfig: () => ({ userToken: token, workflowId: wid, computingUnitId: Number(process.env.CUID ?? 1) }),
 });
 const out = await (t as any).execute(
-  { operatorId: byName(process.env.OP ?? "STAR two-pass"), form, workers: Number(process.env.W ?? 1), multicore: process.env.MC === "1", regionOutputOperatorId: byName(process.env.RO ?? "Count reads per bin"),
+  {
+    operatorId: byName(process.env.OP ?? "STAR two-pass"),
+    form,
+    workers: Number(process.env.W ?? 1),
+    multicore: process.env.MC === "1",
+    regionOutputOperatorId: byName(process.env.RO ?? "Count reads per bin"),
     site: site && site !== "-" && site !== "auto" ? site : undefined,
-    where: site === "-" ? "computing-unit" : site === "auto" ? "auto" : "cloud", run: true },
+    where: site === "-" ? "computing-unit" : site === "auto" ? "auto" : "cloud",
+    run: true,
+  },
   { abortSignal: undefined }
 );
 console.log(typeof out === "string" ? out : JSON.stringify(out));
-console.log("OPS", ws.getAllOperators().map(o => `${o.operatorID.slice(-12)}:${o.customDisplayName}:w${o.operatorProperties.workers}`).join(" | "));
+console.log(
+  "OPS",
+  ws
+    .getAllOperators()
+    .map(o => `${o.operatorID.slice(-12)}:${o.customDisplayName}:w${o.operatorProperties.workers}`)
+    .join(" | ")
+);
 console.log("SITES", JSON.stringify(ws.getSettings().operatorSites));

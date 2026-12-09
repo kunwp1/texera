@@ -17,6 +17,8 @@
  * under the License.
  */
 
+// Status: parked research tool (distill an operator on a rented site); on only when settings.distillSite is set.
+
 import { z } from "zod";
 import { tool, type LanguageModel } from "ai";
 import type { LogicalPlan } from "../../api/execution-api";

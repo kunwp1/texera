@@ -17,6 +17,8 @@
  * under the License.
  */
 
+// Status: parked (certify-as-you-build). The tools are registered only when CERTIFY_TOOLS is true.
+
 import type { WorkflowState } from "../workflow-state";
 import type { WorkflowSystemMetadata } from "../util/workflow-system-metadata";
 import type { LogicalPlan, LogicalLink } from "../../api/execution-api";

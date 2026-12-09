@@ -17,6 +17,9 @@
  * under the License.
  */
 
+// Status: superseded by Checked Offload (../checked-offload). Registered only when CHECKED_OFFLOAD is off; kept for
+// the earlier scale-out experiments.
+
 // Prototype (research): the agent names how a slow Python operator may be split (a *form*); this tool compiles the
 // form into dataflow operators and links on the canvas, places them on an execution site, adds a shadow check on the
 // operator's input edge that tests the form at the region's output, runs the workflow and returns the check's verdict.
@@ -413,7 +416,8 @@ const SITE_VCPU_SPEED_1T = Number(process.env.SPLIT_SITE_VCPU_SPEED_1T ?? 2.4);
 // vCPU busy (measured here; c5a's vCPUs are SMT threads, c7a's are whole cores). The cheapest plan within 10% of the
 // fastest wins.
 const SITE_CANDIDATES_1T = String(
-  process.env.SPLIT_SITE_CANDIDATES_1T ?? "c5a.2xlarge:8:3.2:0.38,c5a.4xlarge:16:3.2:0.76,c7a.2xlarge:8:1.6:0.51,c7a.4xlarge:16:1.6:1.02"
+  process.env.SPLIT_SITE_CANDIDATES_1T ??
+    "c5a.2xlarge:8:3.2:0.38,c5a.4xlarge:16:3.2:0.76,c7a.2xlarge:8:1.6:0.51,c7a.4xlarge:16:1.6:1.02"
 )
   .split(",")
   .map(c => c.split(":"))
@@ -438,7 +442,8 @@ function fill(template: string, values: Record<string, string>): string {
   return template.replace(/__([A-Z_]+?)__/g, (whole, name: string) => values[name] ?? whole);
 }
 
-const columns = (cols: [string, string][]) => cols.map(([attributeName, attributeType]) => ({ attributeName, attributeType }));
+const columns = (cols: [string, string][]) =>
+  cols.map(([attributeName, attributeType]) => ({ attributeName, attributeType }));
 
 function inPort(i: number, name: string, partition: "none" | "broadcast", deps: number[] = []): PortDescription {
   // The engine reads dependencies as input-port ordinals.
@@ -547,10 +552,12 @@ export function placementEstimate(
   const at = (s: number) => {
     const cu1 = p.stream + fixed + (1 - s) * (p.stream + (f1 * work) / cuPar);
     const site1 = up + fixed + s * (upload + f1 * work * siteK);
-    if (f1 === 0) return Math.max(p.stream + fixed + (1 - s) * (p.stream + work / cuPar), up + fixed + s * (upload + work * siteK));
+    if (f1 === 0)
+      return Math.max(p.stream + fixed + (1 - s) * (p.stream + work / cuPar), up + fixed + s * (upload + work * siteK));
     return Math.max(cu1, site1) + Math.max(((1 - s) * (1 - f1) * work) / cuPar, s * (1 - f1) * work * siteK);
   };
-  let share = 0, split = Infinity;
+  let share = 0,
+    split = Infinity;
   for (let i = 1; i < 100; i++) {
     const t = at(i / 100);
     if (t < split) [share, split] = [i / 100, t];
@@ -560,17 +567,37 @@ export function placementEstimate(
   const site = at(1) + SITE_PLAN_OVERHEAD_S;
   split = CONCURRENT_REGIONS > 1 ? split + SITE_PLAN_OVERHEAD_S : Infinity;
   // a check sample worth at most a quarter of the split's time, between 8 and 100 batches
-  const checkBatches = Math.max(8, Math.min(100, Math.floor((0.25 * Math.min(split, site)) / Math.max(1e-6, checkPerBatch))));
+  const checkBatches = Math.max(
+    8,
+    Math.min(100, Math.floor((0.25 * Math.min(split, site)) / Math.max(1e-6, checkPerBatch)))
+  );
   const check = checkBatches * checkPerBatch;
   const withCheck = (t: number) => Math.max(t + check / Math.max(1, siteVcpus), up + check);
   split = withCheck(split);
   const whole = withCheck(site);
   const fitsCu = !(memoryGib > 0.8 * p.mem_gib);
   const options: [plan: "stay" | "cu" | "whole" | "split", t: number][] = fitsCu
-    ? [["stay", stay], ["cu", cu], ["whole", whole], ["split", share > 0.02 ? split : Infinity]]
+    ? [
+        ["stay", stay],
+        ["cu", cu],
+        ["whole", whole],
+        ["split", share > 0.02 ? split : Infinity],
+      ]
     : [["whole", whole]];
   const [plan, best] = options.reduce((x, y) => (y[1] < x[1] ? y : x));
-  return { stay, cu, site: whole, split, share, upload, fitsCu, plan, best, checkBatches, offload: plan === "whole" || plan === "split" };
+  return {
+    stay,
+    cu,
+    site: whole,
+    split,
+    share,
+    upload,
+    fitsCu,
+    plan,
+    best,
+    checkBatches,
+    offload: plan === "whole" || plan === "split",
+  };
 }
 
 async function runProbe(
@@ -602,7 +629,12 @@ async function runProbe(
     ],
     links: [
       ...base.links,
-      { fromOpId: sourceId, fromPortId: { id: fromPort, internal: false }, toOpId: probeId, toPortId: { id: 0, internal: false } },
+      {
+        fromOpId: sourceId,
+        fromPortId: { id: fromPort, internal: false },
+        toOpId: probeId,
+        toPortId: { id: 0, internal: false },
+      },
     ],
     opsToViewResult: [probeId],
   };
@@ -654,7 +686,8 @@ export function createSplitOperatorTool(ctx: {
     if (!("code" in properties || "workers" in properties)) return undefined;
     if (!String(op.operatorType).startsWith("PythonUDF")) return undefined;
     const sameCode = !("code" in properties) || properties.code === op.operatorProperties.code;
-    const sameWorkers = !("workers" in properties) || Number(properties.workers) === Number(op.operatorProperties.workers ?? 1);
+    const sameWorkers =
+      !("workers" in properties) || Number(properties.workers) === Number(op.operatorProperties.workers ?? 1);
     if (sameCode && sameWorkers) return undefined;
     const ro = regionOutputOf(ws, operatorId);
     if (!ro) return undefined;
@@ -767,7 +800,10 @@ export function createSplitOperatorTool(ctx: {
         );
       args.regionOutputOperatorId = roId;
       const code = String(op.operatorProperties.code ?? "") + (args.hookCode ? `\n${args.hookCode}\n` : "");
-      const missing = hasHooks(code, args.form === "prepass" ? ["INPUT", "align", "pass1", "merge", "pass2"] : ["INPUT", "align"]);
+      const missing = hasHooks(
+        code,
+        args.form === "prepass" ? ["INPUT", "align", "pass1", "merge", "pass2"] : ["INPUT", "align"]
+      );
       if (missing.length)
         return createErrorResult(
           `${args.operatorId}'s code does not define ${missing.join(", ")}. Do not edit the operator: pass them in ` +
@@ -791,8 +827,15 @@ export function createSplitOperatorTool(ctx: {
       let rate = 32; // the check samples one batch in `rate`
       let compress = true;
       if (args.form !== "whole" && !args.site && args.where !== "computing-unit") {
-        const probe = await runProbe(ws, ctx.getConfig(), inLinks[0].source.operatorID, inLinks[0].source.portID,
-          code, String(op.operatorProperties.code ?? ""), abortSignal);
+        const probe = await runProbe(
+          ws,
+          ctx.getConfig(),
+          inLinks[0].source.operatorID,
+          inLinks[0].source.portID,
+          code,
+          String(op.operatorProperties.code ?? ""),
+          abortSignal
+        );
         if (typeof probe === "string") return createErrorResult(`Could not time ${args.operatorId}: ${probe}`);
         // Whether one call uses several cores is measured, not taken from the agent, whenever the probe can see it.
         if (probe.cpu_ratio >= 0.5) args.multicore = probe.cpu_ratio > 1.5;
@@ -805,15 +848,30 @@ export function createSplitOperatorTool(ctx: {
         if (args.multicore) {
           const v = Math.max(W, SITE_VCPUS);
           const picked = await pickSite(ctx.getConfig(), args.memoryGib, v);
-          if (picked.site) options.push({ v, site: picked.site, price: 0, e: placementEstimate(probe, v, args.memoryGib, left, true, args.form) });
+          if (picked.site)
+            options.push({
+              v,
+              site: picked.site,
+              price: 0,
+              e: placementEstimate(probe, v, args.memoryGib, left, true, args.form),
+            });
         } else
           for (const c of SITE_CANDIDATES_1T)
-            if (c.v * 2 >= args.memoryGib) // these machines have 2 GiB per vCPU
-              options.push({ v: c.v, site: c.name, price: c.price,
-                e: placementEstimate(probe, c.v, args.memoryGib, left, false, args.form, c.speed) });
+            if (c.v * 2 >= args.memoryGib)
+              // these machines have 2 GiB per vCPU
+              options.push({
+                v: c.v,
+                site: c.name,
+                price: c.price,
+                e: placementEstimate(probe, c.v, args.memoryGib, left, false, args.form, c.speed),
+              });
         if (!options.length) return createErrorResult(`No machine fits ${args.memoryGib} GiB`);
         const fastest = Math.min(...options.map(o => o.e.best));
-        const { v, site: picked, e } = options
+        const {
+          v,
+          site: picked,
+          e,
+        } = options
           .filter(o => o.e.best <= 1.1 * fastest)
           .reduce((a, b) => (b.price * b.e.best < a.price * a.e.best ? b : a));
         const s1 = (x: number) => (Number.isFinite(x) ? `${Math.round(x)} s` : "n/a");
@@ -826,7 +884,9 @@ export function createSplitOperatorTool(ctx: {
           `${(probe.bytes / 1e6).toFixed(0)} MB ${compress ? `compressed to ${((probe.bytes * probe.zratio) / 1e6).toFixed(0)} MB` : "(does not compress)"} over the ` +
           `${UPLINK_MB_S} MB/s uplink = ${s1(e.upload)}); ` +
           `split, ${Math.round(e.share * 100)}% of the input to ${picked} and the rest on the computing unit ≈ ${s1(e.split)}` +
-          (options.length > 1 ? ` (machines tried: ${options.map(o => `${o.site} ≈ ${s1(o.e.best)}`).join(", ")}; the cheapest within 10% of the fastest wins)` : "");
+          (options.length > 1
+            ? ` (machines tried: ${options.map(o => `${o.site} ≈ ${s1(o.e.best)}`).join(", ")}; the cheapest within 10% of the fastest wins)`
+            : "");
         if (args.where === "auto" && e.plan === "stay")
           return (
             `STAYS ON THE COMPUTING UNIT, nothing changed: every other plan is slower: ${numbers}. ` +
@@ -845,13 +905,14 @@ export function createSplitOperatorTool(ctx: {
           if (e.plan === "split" && args.where === "auto") share = e.share;
           if (process.env.SPLIT_FORCE_SHARE) share = Number(process.env.SPLIT_FORCE_SHARE); // diagnostics only
           rate = Math.max(2, Math.round(probe.batches / e.checkBatches));
-          placement = share !== undefined
-            ? `SPLIT ACROSS THE COMPUTING UNIT AND ${picked}: ${Math.round(share * 100)}% of the input goes over the uplink, the rest stays, because that is fastest: ${numbers}.`
-            : !e.fitsCu
-            ? `Offloaded because ${args.memoryGib} GiB does not fit the computing unit's ${probe.mem_gib.toFixed(0)} GiB: ${numbers}.`
-            : e.offload
-              ? `Offloaded because it is faster: ${numbers}.`
-              : `Offloaded because the user asked to free the computing unit (it would be faster at home: ${numbers}).`;
+          placement =
+            share !== undefined
+              ? `SPLIT ACROSS THE COMPUTING UNIT AND ${picked}: ${Math.round(share * 100)}% of the input goes over the uplink, the rest stays, because that is fastest: ${numbers}.`
+              : !e.fitsCu
+                ? `Offloaded because ${args.memoryGib} GiB does not fit the computing unit's ${probe.mem_gib.toFixed(0)} GiB: ${numbers}.`
+                : e.offload
+                  ? `Offloaded because it is faster: ${numbers}.`
+                  : `Offloaded because the user asked to free the computing unit (it would be faster at home: ${numbers}).`;
         }
       }
       const rec: SplitRecord = {
@@ -864,9 +925,25 @@ export function createSplitOperatorTool(ctx: {
       splits.set(args.operatorId, rec);
 
       const pos = ws.getOperatorPosition(args.operatorId) ?? { x: 400, y: 200 };
-      const vals = { ORIGINAL: py(code), USER: py(String(op.operatorProperties.code ?? "")), WORKERS: String(W), REGION_OUTPUT: py(roCode), FORM: args.form, STATEFILE: "0" };
-      const add = (suffix: string, name: string, src: string, cols: [string, string][] | any[], workers: number,
-                   at: { x: number; y: number }, inputPorts?: PortDescription[], site?: string, retain = false) => {
+      const vals = {
+        ORIGINAL: py(code),
+        USER: py(String(op.operatorProperties.code ?? "")),
+        WORKERS: String(W),
+        REGION_OUTPUT: py(roCode),
+        FORM: args.form,
+        STATEFILE: "0",
+      };
+      const add = (
+        suffix: string,
+        name: string,
+        src: string,
+        cols: [string, string][] | any[],
+        workers: number,
+        at: { x: number; y: number },
+        inputPorts?: PortDescription[],
+        site?: string,
+        retain = false
+      ) => {
         const id = `${args.operatorId}-${suffix}`;
         ws.addOperator(
           {
@@ -879,7 +956,11 @@ export function createSplitOperatorTool(ctx: {
               code: src,
               workers,
               retainInputColumns: retain,
-              outputColumns: retain ? [] : typeof cols[0]?.[0] === "string" ? columns(cols as [string, string][]) : cols,
+              outputColumns: retain
+                ? []
+                : typeof cols[0]?.[0] === "string"
+                  ? columns(cols as [string, string][])
+                  : cols,
             },
             inputPorts: inputPorts ?? [inPort(0, "", "none")],
             viewResult: false,
@@ -911,8 +992,24 @@ export function createSplitOperatorTool(ctx: {
       const INPUT = py(String(/^INPUT\s*=\s*["']([^"']+)["']/m.exec(code)?.[1] ?? ""));
       const salt = String(Math.floor(Math.random() * 1e6));
       const route = (side: string, label: string, dy: number, r: number) => {
-        const id = add(`route-${side}`, label, fill(ROUTE, { SHARE: String(share ?? 0), SIDE: side, INPUT, RATE: String(r), SALT: salt, COMPRESS: compress ? "True" : "False" }),
-          [], 1, { x: pos.x - 200, y: pos.y + dy }, undefined, undefined, true);
+        const id = add(
+          `route-${side}`,
+          label,
+          fill(ROUTE, {
+            SHARE: String(share ?? 0),
+            SIDE: side,
+            INPUT,
+            RATE: String(r),
+            SALT: salt,
+            COMPRESS: compress ? "True" : "False",
+          }),
+          [],
+          1,
+          { x: pos.x - 200, y: pos.y + dy },
+          undefined,
+          undefined,
+          true
+        );
         link(source.operatorID, source.portID, id, "input-0");
         return id;
       };
@@ -926,8 +1023,16 @@ export function createSplitOperatorTool(ctx: {
           from = { id: route(b.site ? "site" : "cu", `route ${pct}% to${b.label}`, b.dy, 1), port: "output-0" };
         }
         if (b.site) {
-          const sp = add(`spool${b.sfx}`, `${name} · receive${b.label || ` (${b.site})`}`, fill(SPOOL, at(b)),
-            [[JSON.parse(INPUT), "string"]], 1, { x: pos.x - 110, y: pos.y + b.dy + 40 }, undefined, b.site);
+          const sp = add(
+            `spool${b.sfx}`,
+            `${name} · receive${b.label || ` (${b.site})`}`,
+            fill(SPOOL, at(b)),
+            [[JSON.parse(INPUT), "string"]],
+            1,
+            { x: pos.x - 110, y: pos.y + b.dy + 40 },
+            undefined,
+            b.site
+          );
           link(from.id, from.port, sp, "input-0");
           from = { id: sp, port: "output-0" };
         }
@@ -937,28 +1042,72 @@ export function createSplitOperatorTool(ctx: {
       for (const l of links) ws.deleteLink(l.linkID);
       if (args.form === "prepass") {
         ws.deleteOperator(args.operatorId);
-        const kind: [string, string][] = [["kind", "string"], ["payload", "string"]];
+        const kind: [string, string][] = [
+          ["kind", "string"],
+          ["payload", "string"],
+        ];
         // the merge runs where most of the data is: on the rented machine when there is one
-        const mg = add("merge", `${name} · merge`, fill(MERGE, { ...vals, WORKERS: "1", STATEFILE: args.site ? "1" : "0" }),
-          [["state", "string"]], 1, { x: pos.x + 80, y: pos.y - 200 }, undefined, args.site);
-        const fwd = args.site && share !== undefined
-          ? add("forward", `${name} · merged state to the computing unit`, fill(FORWARD, { ...vals, WORKERS: "1" }),
-              [["state", "string"]], 1, { x: pos.x + 160, y: pos.y - 260 }, undefined, args.site)
-          : undefined;
+        const mg = add(
+          "merge",
+          `${name} · merge`,
+          fill(MERGE, { ...vals, WORKERS: "1", STATEFILE: args.site ? "1" : "0" }),
+          [["state", "string"]],
+          1,
+          { x: pos.x + 80, y: pos.y - 200 },
+          undefined,
+          args.site
+        );
+        const fwd =
+          args.site && share !== undefined
+            ? add(
+                "forward",
+                `${name} · merged state to the computing unit`,
+                fill(FORWARD, { ...vals, WORKERS: "1" }),
+                [["state", "string"]],
+                1,
+                { x: pos.x + 160, y: pos.y - 260 },
+                undefined,
+                args.site
+              )
+            : undefined;
         if (fwd) link(mg, "output-0", fwd, "input-0");
         // the engine runs a region only after every region one level up has finished; a relay as deep as the forward
         // puts both sides' pass 2 in the same level, so they run at the same time
         const relay = fwd
-          ? add("relay", `${name} · merged state`, RELAY, [["state", "string"]], 1, { x: pos.x + 160, y: pos.y - 140 }, undefined, args.site)
+          ? add(
+              "relay",
+              `${name} · merged state`,
+              RELAY,
+              [["state", "string"]],
+              1,
+              { x: pos.x + 160, y: pos.y - 140 },
+              undefined,
+              args.site
+            )
           : undefined;
         if (relay) link(mg, "output-0", relay, "input-0");
         for (const b of branches) {
           const e = entry(b);
-          const p1 = add(`p1${b.sfx}`, `${name} · pass 1${b.label}`, fill(P1, at(b)), kind, b.w,
-            { x: pos.x - 60 + (b.site ? 60 : 0), y: pos.y - 90 + b.dy }, undefined, b.site);
-          const p2 = add(`p2${b.sfx}`, `${name} · pass 2${b.label}`, fill(P2, at(b)), op.operatorProperties.outputColumns ?? [], b.w,
+          const p1 = add(
+            `p1${b.sfx}`,
+            `${name} · pass 1${b.label}`,
+            fill(P1, at(b)),
+            kind,
+            b.w,
+            { x: pos.x - 60 + (b.site ? 60 : 0), y: pos.y - 90 + b.dy },
+            undefined,
+            b.site
+          );
+          const p2 = add(
+            `p2${b.sfx}`,
+            `${name} · pass 2${b.label}`,
+            fill(P2, at(b)),
+            op.operatorProperties.outputColumns ?? [],
+            b.w,
             { x: pos.x + 220, y: pos.y - 90 + b.dy },
-            [inPort(0, "merged state", "broadcast"), inPort(1, "data", "none", [0])], b.site);
+            [inPort(0, "merged state", "broadcast"), inPort(1, "data", "none", [0])],
+            b.site
+          );
           link(e.id, e.port, p1, "input-0");
           link(p1, "output-0", mg, "input-0");
           link(fwd ? (b.site ? relay! : fwd) : mg, "output-0", p2, "input-0");
@@ -970,11 +1119,27 @@ export function createSplitOperatorTool(ctx: {
         for (const b of branches) {
           const e = entry(b);
           const c = b.site
-            ? add(`run${b.sfx}`, `${name}${b.label}`, fill(INDEPENDENT, at(b)), op.operatorProperties.outputColumns ?? [], b.w,
-                { x: pos.x, y: pos.y + b.dy }, undefined, b.site)
-            : add(b.sfx.slice(1) || "run", `${name}${b.label}`, code, op.operatorProperties.outputColumns ?? [], b.w,
-                { x: pos.x, y: pos.y + b.dy }, op.inputPorts, b.site);
-          link(e.id, e.port, c, b.site ? "input-0" : op.inputPorts[0]?.portID ?? "input-0");
+            ? add(
+                `run${b.sfx}`,
+                `${name}${b.label}`,
+                fill(INDEPENDENT, at(b)),
+                op.operatorProperties.outputColumns ?? [],
+                b.w,
+                { x: pos.x, y: pos.y + b.dy },
+                undefined,
+                b.site
+              )
+            : add(
+                b.sfx.slice(1) || "run",
+                `${name}${b.label}`,
+                code,
+                op.operatorProperties.outputColumns ?? [],
+                b.w,
+                { x: pos.x, y: pos.y + b.dy },
+                op.inputPorts,
+                b.site
+              );
+          link(e.id, e.port, c, b.site ? "input-0" : (op.inputPorts[0]?.portID ?? "input-0"));
           for (const l of outLinks) link(c, "output-0", l.target.operatorID, l.target.portID);
         }
       } else {
@@ -990,9 +1155,16 @@ export function createSplitOperatorTool(ctx: {
       if (args.form !== "whole") {
         // With a rented machine, the computing unit draws the sample and sends only it, and the check runs there.
         const remote = !!args.site;
-        checkId = add("check", `check: ${args.form} form`,
+        checkId = add(
+          "check",
+          `check: ${args.form} form`,
           fill(CHECK, { ...vals, WORKERS: "1", SALT: salt, RATE: remote ? "1" : String(rate) }),
-          CHECK_COLUMNS, 1, { x: pos.x, y: pos.y + 140 }, undefined, args.site);
+          CHECK_COLUMNS,
+          1,
+          { x: pos.x, y: pos.y + 140 },
+          undefined,
+          args.site
+        );
         if (remote) link(route("check", `sample 1/${rate} for the check`, 200, rate), "output-0", checkId, "input-0");
         else link(source.operatorID, source.portID, checkId, "input-0");
       }
@@ -1000,10 +1172,15 @@ export function createSplitOperatorTool(ctx: {
         (args.form === "prepass"
           ? `replaced ${args.operatorId} by pass 1 -> merge -> broadcast -> pass 2 (${branches.map(b => `${b.w} worker${b.w > 1 ? "s" : ""}${share !== undefined ? b.label : ""}`).join(", ")})`
           : `${args.operatorId} now runs on ${branches.map(b => `${b.w} worker(s)${share !== undefined ? b.label : ""}`).join(", ")}`) +
-        (share !== undefined ? `, once on the computing unit and once on ${args.site}, the edge routed between them` : "");
-      const where = share !== undefined ? "" : args.site
-        ? ` on execution site ${args.site}${placement ? " (the engine's cheapest x86 machine that fits)" : " (the site you named)"}`
-        : " on the computing unit";
+        (share !== undefined
+          ? `, once on the computing unit and once on ${args.site}, the edge routed between them`
+          : "");
+      const where =
+        share !== undefined
+          ? ""
+          : args.site
+            ? ` on execution site ${args.site}${placement ? " (the engine's cheapest x86 machine that fits)" : " (the site you named)"}`
+            : " on the computing unit";
       if (!args.run) return `Built: ${built}${where}${checkId ? `, check ${checkId} on its input edge` : ""}.`;
 
       const config = ctx.getConfig();
@@ -1028,7 +1205,8 @@ export function createSplitOperatorTool(ctx: {
       if (checkId) {
         const cr = await exec(checkId, `agent-split-${args.form}-check`);
         check = resultRecords(cr, checkId)[0];
-        if (!check) return createErrorResult(`Built: ${built}${where}. The check failed to run: ${failureText(cr, 1500)}`);
+        if (!check)
+          return createErrorResult(`Built: ${built}${where}. The check failed to run: ${failureText(cr, 1500)}`);
         if (check.verdict !== "pass") {
           // undo the split, so the wrong form cannot be run by any other means either
           restore(args.operatorId);
@@ -1050,13 +1228,16 @@ export function createSplitOperatorTool(ctx: {
       const result = await exec(roId!, `agent-split-${args.form}`);
       const wall = ((Date.now() - t0) / 1000).toFixed(1);
       const out = resultRecords(result, roId!);
-      if (!out.length) return createErrorResult(`Built: ${built}${where}. The run failed: ${failureText(result, 1500)}`);
+      if (!out.length)
+        return createErrorResult(`Built: ${built}${where}. The run failed: ${failureText(result, 1500)}`);
       const t0s = t0 / 1000;
       const timeline = Object.entries(result.operators)
         .flatMap(([id, o]) =>
           (o.consoleMessages ?? []).map(m => {
             const x = /@([\d.]+) (.*)/.exec(m.message);
-            return x ? { at: Number(x[1]) - t0s, line: `${ws.getOperator(id)?.customDisplayName ?? id}: ${x[2]}` } : undefined;
+            return x
+              ? { at: Number(x[1]) - t0s, line: `${ws.getOperator(id)?.customDisplayName ?? id}: ${x[2]}` }
+              : undefined;
           })
         )
         .filter((x): x is { at: number; line: string } => !!x)
@@ -1066,7 +1247,10 @@ export function createSplitOperatorTool(ctx: {
       // Where the time went: each operator's processing time, as the engine measured it.
       const timings = Object.entries(result.operators)
         .filter(([, o]) => o.runStats?.processingTimeMs)
-        .map(([id, o]) => `${ws.getOperator(id)?.customDisplayName ?? id}: ${Math.round(o.runStats!.processingTimeMs! / 1000)} s`)
+        .map(
+          ([id, o]) =>
+            `${ws.getOperator(id)?.customDisplayName ?? id}: ${Math.round(o.runStats!.processingTimeMs! / 1000)} s`
+        )
         .join("; ");
       const pass = check?.verdict === "pass";
       return [

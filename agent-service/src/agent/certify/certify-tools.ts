@@ -17,6 +17,8 @@
  * under the License.
  */
 
+// Status: parked (certify-as-you-build). The tools are registered only when CERTIFY_TOOLS is true.
+
 import { z } from "zod";
 import { tool } from "ai";
 import type { WorkflowState } from "../workflow-state";
