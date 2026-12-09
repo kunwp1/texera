@@ -19,7 +19,7 @@
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { TexeraAgent } from "./texera-agent";
-import { AgentState, INITIAL_STEP_ID, type ReActStep } from "../types/agent";
+import { AgentState, type ExecutionPolicy, INITIAL_STEP_ID, type ReActStep } from "../types/agent";
 import { MockLanguageModelV4 } from "ai/test";
 import { WorkflowSystemMetadata } from "./util/workflow-system-metadata";
 import { OperatorState, type OperatorExecutionSummary, type Tuple } from "../types/execution";
@@ -1158,6 +1158,52 @@ describe("sendMessage", () => {
   });
 });
 
+describe("execution policy", () => {
+  const configFor = (policy: ExecutionPolicy) => {
+    const agent = makeAgent();
+    agent.setDelegateConfig({ userToken: "tok", workflowId: 7 });
+    agent.updateSettings({ executionPolicy: policy });
+    return (agent as any).buildExecutionConfig();
+  };
+
+  test("fixed-rules places sync full runs, fixed-rules-background sends them to the background lane", () => {
+    expect(configFor("agent")).toMatchObject({ placeFullRun: undefined, runFullInBackground: undefined });
+    expect(configFor("fixed-rules").placeFullRun).toBeFunction();
+    expect(configFor("fixed-rules").runFullInBackground).toBeUndefined();
+    expect(configFor("fixed-rules-background").runFullInBackground).toBeFunction();
+    expect(configFor("fixed-rules-background").placeFullRun).toBeUndefined();
+  });
+
+  test("askNextEdits makes every edit tool require the agent's next edits", () => {
+    const agent = makeAgent();
+    const valid: Record<string, any> = {
+      addOperator: { operatorId: "op1", operatorType: "Filter", properties: {}, summary: "s" },
+      modifyOperator: { operatorId: "op1", summary: "s" },
+      deleteOperator: { operatorId: "op1" },
+    };
+    const parses = () =>
+      Object.entries(valid).map(([name, input]) => (agent as any).tools[name].inputSchema.safeParse(input).success);
+    expect(parses()).toEqual([true, true, true]);
+    agent.updateSettings({ askNextEdits: true, speculation: "lookahead" });
+    expect(agent.getSettings()).toMatchObject({ askNextEdits: true, speculation: "lookahead" });
+    expect(parses()).toEqual([false, false, false]);
+    expect(
+      Object.entries(valid).map(
+        ([name, input]) => (agent as any).tools[name].inputSchema.safeParse({ ...input, nextEdits: [] }).success
+      )
+    ).toEqual([true, true, true]);
+  });
+
+  test("speculation is on only with fixed-rules-background, whose full runs wait for it", () => {
+    const agent = makeAgent();
+    agent.updateSettings({ speculation: "eager" });
+    const mode = () => (agent as any).speculator.ctx.mode();
+    expect(mode()).toBe("off");
+    agent.updateSettings({ executionPolicy: "fixed-rules-background" });
+    expect(mode()).toBe("eager");
+  });
+});
+
 /**
  * With a delegate config the agent talks to the backend, so these drive it through `fetch`.
  *
@@ -1481,6 +1527,8 @@ describe("delegate mode", () => {
       maxOperatorResultCharLimit: 11,
       maxOperatorResultCellCharLimit: 13,
       executionTimeoutMs: 7000,
+      reuseResults: true,
+      isReuseCandidate: expect.any(Function),
     });
   });
 

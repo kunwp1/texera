@@ -265,9 +265,20 @@ class OutputManager:
                 writer.stop()
             for _, _, thread in registry.values():
                 thread.join()
+            # A writer thread that failed has dropped rows: fail the worker
+            # instead of finishing with part of the output missing.
+            failed = [
+                w.error
+                for _, w, _ in registry.values()
+                if isinstance(getattr(w, "error", None), BaseException)
+            ]
             # Drop the stopped writers so a later reset/close doesn't act on
             # stale entries (set_up_port_storage_writer repopulates on reset).
             registry.clear()
+            if failed:
+                raise RuntimeError(
+                    f"writing a port's output to storage failed: {failed[0]!r}"
+                ) from failed[0]
 
     def add_partitioning(self, tag: PhysicalLink, partitioning: Partitioning) -> None:
         """

@@ -1,0 +1,541 @@
+/**
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+// Colors carry place and verdict only: pine = this computer, blue = the uplink and the rented machine,
+// amber = held at the gate, brick = dropped. Everything else is ink on paper.
+$paper: #f4f6f8;
+$ink: #1c2531;
+$muted: #5b6878;
+$rule: #d3dae2;
+$pine: #2e6b57;
+$blue: #2d5bd0;
+$amber: #c2861a;
+$brick: #b23f2e;
+
+:host {
+  position: absolute;
+  left: 64px;
+  right: 440px;
+  bottom: 44px;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.dock {
+  pointer-events: auto;
+  background: #fff;
+  color: $ink;
+  border: 1px solid $rule;
+  border-top: 3px solid $ink;
+  border-radius: 6px;
+  box-shadow: 0 6px 24px rgba(28, 37, 49, 0.12);
+  max-height: 48vh;
+  display: flex;
+  flex-direction: column;
+  font-size: 13px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 8px 14px;
+  border-bottom: 1px solid $rule;
+}
+
+.toggle {
+  all: unset;
+  cursor: pointer;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: 1;
+  &:focus-visible {
+    outline: 2px solid $blue;
+    outline-offset: 3px;
+  }
+  .op {
+    font-size: 15px;
+    font-weight: 650;
+  }
+  .sub {
+    color: $muted;
+  }
+}
+
+.closed .head {
+  border-bottom: 0;
+}
+
+.meters {
+  display: flex;
+  gap: 22px;
+}
+
+.meter {
+  display: grid;
+  grid-template-columns: auto auto;
+  column-gap: 6px;
+  align-items: baseline;
+  min-width: 128px;
+  .mv {
+    font-size: 15px;
+    font-weight: 650;
+  }
+  .ml {
+    color: $muted;
+  }
+  .track {
+    grid-column: 1 / span 2;
+    height: 3px;
+    background: $rule;
+    margin-top: 3px;
+    position: relative;
+  }
+  .fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    background: $ink;
+  }
+  &.over .fill {
+    background: $brick;
+  }
+  &.over .mv {
+    color: $brick;
+  }
+}
+
+.body {
+  overflow-y: auto;
+  padding: 10px 14px 12px;
+}
+
+.payoff {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  background: rgba($pine, 0.08);
+  border-left: 3px solid $pine;
+  font-size: 14px;
+  max-width: 80ch;
+}
+
+.try-head,
+.eh {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  .n {
+    font-weight: 650;
+    white-space: nowrap;
+  }
+  .what {
+    font-weight: 500;
+  }
+  .who {
+    color: $muted;
+    margin-left: auto;
+    white-space: nowrap;
+  }
+}
+
+.stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px 190px;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.lanes {
+  position: relative;
+  display: grid;
+  row-gap: 5px;
+  padding-top: 16px;
+}
+
+.lane {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr) minmax(180px, 30%);
+  align-items: center;
+  column-gap: 8px;
+  .ll {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .lt {
+    position: relative;
+    height: 20px;
+    background: $paper;
+  }
+  .dl {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    border-left: 1px dashed $ink;
+    z-index: 1;
+    span {
+      position: absolute;
+      top: -15px;
+      left: -30px;
+      white-space: nowrap;
+      color: $muted;
+      font-size: 11px;
+    }
+  }
+  .now {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    border-left: 2px solid $amber;
+    z-index: 1;
+  }
+  .ln {
+    color: $muted;
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+.bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 2px;
+  color: #fff;
+  font-size: 11px;
+  overflow: hidden;
+  span {
+    padding-left: 5px;
+    white-space: nowrap;
+    line-height: 18px;
+  }
+  &.here {
+    background: rgba($pine, 0.55);
+  }
+  &.here.strong {
+    background: $pine;
+  }
+  &.uplink {
+    background: repeating-linear-gradient(90deg, rgba($blue, 0.55) 0 6px, rgba($blue, 0.25) 6px 9px);
+  }
+  &.boot {
+    background: repeating-linear-gradient(135deg, rgba($blue, 0.18) 0 5px, rgba($blue, 0.06) 5px 10px);
+    color: $blue;
+  }
+  &.cloud {
+    background: $blue;
+  }
+  &.check {
+    background: rgba($amber, 0.5);
+  }
+  &.pass {
+    background: $pine;
+  }
+  &.fail {
+    background: $brick;
+  }
+}
+
+// The gate: the one bold element. Posts in ink; the plate's color is the verdict; it lifts on release.
+.gate {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  svg {
+    width: 64px;
+    height: 96px;
+    overflow: visible;
+  }
+  .post {
+    fill: $ink;
+  }
+  .plate {
+    fill: $rule;
+    transition:
+      transform 500ms cubic-bezier(0.2, 0.7, 0.2, 1),
+      fill 300ms;
+  }
+  .flow-in,
+  .flow-out,
+  .flow-drop {
+    stroke-width: 3;
+    stroke: $rule;
+  }
+  .gw {
+    font-weight: 700;
+    font-size: 14px;
+    margin-top: 2px;
+  }
+  &[data-gate="held"] {
+    .plate {
+      fill: $amber;
+    }
+    .flow-in {
+      stroke: $blue;
+    }
+    .gw {
+      color: $amber;
+    }
+  }
+  &[data-gate="released"] {
+    .plate {
+      fill: $pine;
+      transform: translateY(-30px);
+    }
+    .flow-in,
+    .flow-out {
+      stroke: $pine;
+    }
+    .gw {
+      color: $pine;
+    }
+  }
+  &[data-gate="dropped"] {
+    .plate {
+      fill: $brick;
+    }
+    .flow-in,
+    .flow-drop {
+      stroke: $brick;
+    }
+    .gw {
+      color: $brick;
+    }
+  }
+}
+
+.sink {
+  align-self: stretch;
+  border: 1px solid $rule;
+  border-radius: 4px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  .sn {
+    font-weight: 600;
+  }
+  .sw {
+    color: $muted;
+  }
+  &.lit {
+    border-color: $pine;
+  }
+  .top {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 12px;
+    li {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      span:first-child {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
+  }
+  .num {
+    color: $muted;
+  }
+}
+
+.verdict {
+  margin: 8px 0 0;
+  max-width: 80ch;
+  &[data-gate="dropped"] {
+    color: $brick;
+  }
+  &[data-gate="released"] {
+    color: $pine;
+  }
+}
+
+.ex {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: $muted;
+  font-size: 12px;
+}
+
+.measured {
+  margin: 6px 0 0;
+  color: $brick;
+}
+
+.ask {
+  margin: 6px 0 0;
+  color: $amber;
+  font-weight: 600;
+}
+
+.code {
+  margin-top: 6px;
+  summary {
+    cursor: pointer;
+    color: $blue;
+    width: fit-content;
+    &:focus-visible {
+      outline: 2px solid $blue;
+      outline-offset: 2px;
+    }
+  }
+  .cl {
+    margin: 6px 0 2px;
+    color: $muted;
+  }
+  pre {
+    margin: 0;
+    max-height: 180px;
+    overflow: auto;
+    background: $paper;
+    padding: 8px;
+    font-size: 11.5px;
+  }
+}
+
+.earlier {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid $rule;
+  .eh {
+    all: unset;
+    cursor: pointer;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    width: 100%;
+    &:focus-visible {
+      outline: 2px solid $blue;
+      outline-offset: 2px;
+    }
+  }
+  .ev {
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .es {
+    color: $muted;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+  }
+  &[data-gate="dropped"] .ev {
+    color: $brick;
+  }
+  &[data-gate="released"] .ev {
+    color: $pine;
+  }
+}
+
+.as-written {
+  margin-top: 10px;
+  background: #fff;
+  border: 1px solid $ink;
+  border-radius: 4px;
+  padding: 4px 10px;
+  cursor: pointer;
+  &:focus-visible {
+    outline: 2px solid $blue;
+    outline-offset: 2px;
+  }
+}
+
+@media (max-width: 1100px) {
+  :host {
+    left: 12px;
+    right: 12px;
+  }
+  .stage {
+    grid-template-columns: minmax(0, 1fr) 64px;
+  }
+  .sink {
+    grid-column: 1 / span 2;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gate .plate {
+    transition: none;
+  }
+}
+
+// A lane's name is the operator's name on the canvas; the second line says where it runs, as the canvas marks it.
+.lane .ll {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+  .ln1 {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ln2 {
+    font-size: 11px;
+    color: $muted;
+  }
+}
+.lane[data-place="here"] .ln2,
+.lane[data-place="check"] .ln2 {
+  color: $pine;
+}
+.lane[data-place="cloud"] .ln2,
+.lane[data-place="uplink"] .ln2 {
+  color: $blue;
+}
+.lane.linked {
+  cursor: default;
+  border-radius: 4px;
+  &:hover {
+    background: rgba(45, 91, 208, 0.06);
+  }
+}
+
+// What the engine sent the agent, word for word: the feedback that drives the next try.
+.told {
+  margin: 8px 0 10px;
+  figcaption {
+    font-size: 12px;
+    font-weight: 600;
+    color: $muted;
+    margin-bottom: 4px;
+  }
+  blockquote {
+    margin: 0;
+    padding: 6px 10px;
+    border-left: 3px solid $ink;
+    background: $paper;
+    color: $ink;
+    font-size: 12.5px;
+    line-height: 1.5;
+    max-height: 7.5em;
+    overflow: auto;
+    white-space: pre-wrap;
+  }
+}

@@ -81,11 +81,15 @@ const legacyResultModeToWebOutputMode = {
 } satisfies Record<LegacyResultMode, WebOutputMode>;
 
 // Only the fields the adapter reads are validated; zod strips the rest
-// (inputTuples, inputPortShapes, displayedRows, truncated, warnings), so the
+// (inputPortShapes, displayedRows, truncated, warnings), so the
 // backend can change them without failing executions.
 const legacyOperatorInfoSchema = z.object({
   state: z.string(),
+  inputTuples: z.number().nullish(),
   outputTuples: z.number(),
+  dataProcessingTimeMs: z.number().nullish(),
+  numWorkers: z.number().nullish(),
+  reused: z.boolean().nullish(),
   resultMode: legacyResultModeSchema,
   result: z.array(z.record(z.unknown())).nullish(),
   totalRowCount: z.number().int().nonnegative().nullish(),
@@ -189,6 +193,12 @@ function adaptOperatorInfo(
     errorMessages,
     resultSummary,
     consoleMessages,
+    runStats: {
+      inputTuples: operator.inputTuples ?? undefined,
+      processingTimeMs: operator.dataProcessingTimeMs ?? undefined,
+      numWorkers: operator.numWorkers ?? undefined,
+      reused: operator.reused ?? undefined,
+    },
   };
 }
 

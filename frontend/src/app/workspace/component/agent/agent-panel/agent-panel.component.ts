@@ -35,6 +35,7 @@ import { NzMenuDirective, NzMenuItemComponent } from "ng-zorro-antd/menu";
 import { NzTabsComponent, NzTabBarExtraContentDirective, NzTabComponent, NzTabDirective } from "ng-zorro-antd/tabs";
 import { AgentRegistrationComponent } from "./agent-registration/agent-registration.component";
 import { AgentChatComponent } from "./agent-chat/agent-chat.component";
+import { CheckedOffloadPanelComponent } from "../checked-offload-panel/checked-offload-panel.component";
 
 @UntilDestroy()
 @Component({
@@ -62,6 +63,7 @@ import { AgentChatComponent } from "./agent-chat/agent-chat.component";
     NgFor,
     AgentChatComponent,
     NzResizeHandlesComponent,
+    CheckedOffloadPanelComponent,
   ],
 })
 export class AgentPanelComponent implements OnInit, OnDestroy, OnChanges {
@@ -88,6 +90,9 @@ export class AgentPanelComponent implements OnInit, OnDestroy, OnChanges {
 
   // Active agent tracking - only one agent can be connected at a time
   activeAgentId: string | null = null;
+
+  // Agents whose tab shows the Checked offload ledger instead of the chat (prototype; chat is the default)
+  private checkedOffloadAgents = new Set<string>();
 
   constructor(
     private agentService: AgentService,
@@ -286,6 +291,18 @@ export class AgentPanelComponent implements OnInit, OnDestroy, OnChanges {
     }
     const currentWorkflowId = this.workflowActionService.getWorkflowMetadata().wid;
     return currentWorkflowId === agentWorkflowId;
+  }
+
+  public showsCheckedOffload(agentId: string): boolean {
+    return this.checkedOffloadAgents.has(agentId);
+  }
+
+  public setCheckedOffloadView(agentId: string, show: boolean): void {
+    if (show) {
+      this.checkedOffloadAgents.add(agentId);
+    } else {
+      this.checkedOffloadAgents.delete(agentId);
+    }
   }
 
   /**

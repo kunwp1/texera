@@ -1,0 +1,769 @@
+/**
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+// Prototype (research): Checked Offload. Place is encoded by hue (pine on-prem, uplink cloud), state by a second hue
+// (amber held, brick differs/rejected). No other colors.
+$paper: #f4f6f8; // panel ground
+$ink: #1c2531; // text
+$rule: #d3dae2; // hairlines, empty track
+$pine: #2e6b57; // on-prem: the operator as written, the reference, the fallback
+$uplink: #2d5bd0; // cloud: the agent's candidate, rented machines, the uplink
+$amber: #c2861a; // output held behind the gate
+$brick: #b23f2e; // a key whose output differs; a rejected edit
+
+$ink-2: rgba($ink, 0.66); // secondary text
+$rail-x: 20px;
+$gate-motion: 300ms;
+
+:host {
+  display: block;
+  height: 100%;
+  min-width: 0;
+}
+
+.co {
+  height: 100%;
+  overflow-y: auto;
+  background: $paper;
+  color: $ink;
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 10px 14px 16px;
+  font-variant-numeric: tabular-nums;
+
+  p {
+    margin: 0 0 4px;
+  }
+}
+
+// ------------------------------------------------------------------ shared bits
+
+.co-muted {
+  color: $ink-2;
+  font-size: 12px;
+}
+
+.co-num-text {
+  font-variant-numeric: tabular-nums;
+}
+
+.co-label,
+.co-pair-label {
+  color: $ink-2;
+  font-size: 12px;
+}
+
+.co-bad,
+.co-miss,
+.co-error {
+  color: $brick;
+}
+
+.co-error {
+  font-size: 12px;
+}
+
+.co-status,
+.co-empty {
+  margin: 12px 0;
+  color: $ink-2;
+}
+
+button,
+input,
+select,
+textarea,
+summary {
+  &:focus-visible {
+    outline: 2px solid $uplink;
+    outline-offset: 2px;
+  }
+}
+
+.co-btn {
+  appearance: none;
+  border: 1px solid $rule;
+  background: transparent;
+  color: $ink;
+  font: inherit;
+  font-size: 12px;
+  line-height: 20px;
+  padding: 1px 10px;
+  border-radius: 3px;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    border-color: $ink-2;
+  }
+
+  &.is-selected {
+    border-color: $ink;
+    background: $ink;
+    color: $paper;
+  }
+
+  &:disabled {
+    cursor: default;
+    opacity: 0.5;
+  }
+}
+
+.co-btn-primary {
+  border-color: $ink;
+  background: $ink;
+  color: $paper;
+}
+
+.co-btn-quiet {
+  border-color: transparent;
+}
+
+.co-link {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 12px;
+  color: $uplink;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.co-input {
+  font: inherit;
+  font-size: 12px;
+  color: $ink;
+  background: #fff;
+  border: 1px solid $rule;
+  border-radius: 3px;
+  padding: 2px 6px;
+  min-width: 0;
+  width: 100%;
+}
+
+.co-num {
+  width: 72px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.co-code,
+.co-pre {
+  font-family: "JetBrains Mono", monospace; // agent code excerpts only
+  font-size: 12px;
+}
+
+.co-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: $rule;
+  margin-right: 4px;
+  vertical-align: 1px;
+
+  &[data-tone="passed"] {
+    background: $pine;
+  }
+  &[data-tone="failed"] {
+    background: $brick;
+  }
+  &[data-tone="held"] {
+    background: $amber;
+  }
+}
+
+// label/value pairs (no middle-dot strings)
+.co-pairs,
+.co-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin: 2px 0 4px;
+}
+
+.co-pair {
+  display: inline-flex;
+  gap: 6px;
+  align-items: baseline;
+  margin-right: 8px;
+
+  dt,
+  dd {
+    margin: 0;
+  }
+}
+
+.co-legend .co-pair-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.co-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 8px;
+  background: $uplink;
+
+  &[data-seg="seg-boot"] {
+    background: rgba($uplink, 0.35);
+  }
+  &[data-seg="seg-upload"] {
+    background: rgba($uplink, 0.6);
+  }
+  &[data-seg="seg-run"] {
+    background: $uplink;
+  }
+  &[data-seg="seg-flush"] {
+    background: rgba($uplink, 0.6);
+  }
+  &[data-seg="seg-check"],
+  &[data-seg="seg-onprem"] {
+    background: $pine;
+  }
+}
+
+// ------------------------------------------------------------------ header
+
+.co-head {
+  padding-bottom: 10px;
+  border-bottom: 1px solid $rule;
+  margin-bottom: 12px;
+}
+
+.co-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-bottom: 6px;
+}
+
+.co-operator {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: $ink;
+  overflow-wrap: anywhere;
+}
+
+.co-chips,
+.co-propose,
+.co-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.co-chips .co-muted,
+.co-propose .co-muted {
+  margin-right: 4px;
+}
+
+.co-chip {
+  appearance: none;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  min-width: 28px;
+  padding: 1px 6px;
+  border: 1px solid $rule;
+  border-radius: 3px;
+  background: transparent;
+  color: $ink;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+
+  &.is-selected {
+    border-color: $ink;
+    font-weight: 600;
+  }
+}
+
+.co-form {
+  margin: 8px 0 4px;
+  padding: 8px 0 8px 10px;
+  border-left: 2px solid $rule;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.co-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+
+  nz-select {
+    width: 100%;
+  }
+}
+
+.co-check {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.co-form-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.co-terms {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  margin-top: 8px;
+}
+
+.co-term {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+// ------------------------------------------------------------------ the rail
+
+.co-rail {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.co-stage {
+  position: relative;
+  display: grid;
+  grid-template-columns: $rail-x minmax(0, 1fr);
+  padding-bottom: 14px;
+
+  // the rail: one line through every node
+  &::before {
+    content: "";
+    position: absolute;
+    left: 4.5px;
+    top: 4px;
+    bottom: -4px;
+    width: 1px;
+    background: $rule;
+  }
+
+  &:last-child::before {
+    display: none;
+  }
+
+  &[data-tone="passed"] .co-node {
+    background: $pine;
+    border-color: $pine;
+  }
+  &[data-tone="failed"] .co-node {
+    background: $brick;
+    border-color: $brick;
+  }
+  &[data-tone="held"] .co-node {
+    background: $amber;
+    border-color: $amber;
+  }
+}
+
+.co-node {
+  position: relative;
+  z-index: 1;
+  width: 10px;
+  height: 10px;
+  margin-top: 5px;
+  border-radius: 50%;
+  border: 1.5px solid $rule;
+  background: $paper;
+}
+
+.co-body {
+  min-width: 0;
+}
+
+.co-stage-head {
+  margin-bottom: 2px;
+
+  .co-muted {
+    margin-left: 8px;
+  }
+}
+
+.co-errors {
+  margin: 0 0 4px;
+  padding-left: 16px;
+  color: $brick;
+}
+
+.co-details {
+  margin-top: 4px;
+
+  summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: $ink-2;
+  }
+}
+
+.co-pre {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  max-height: 200px;
+  overflow: auto;
+  background: #fff;
+  border-left: 2px solid $uplink;
+  white-space: pre;
+}
+
+// ------------------------------------------------------------------ instruments (plan bar and key strip share one band)
+
+.co-instrument {
+  position: relative;
+  margin: 6px 0 2px;
+  padding-top: 16px; // room for the deadline label
+}
+
+.co-plan-bar {
+  display: block;
+  width: 100%;
+  height: 14px;
+
+  &.co-plan-bar-thin {
+    height: 6px;
+    margin-top: 4px;
+  }
+}
+
+.seg-track {
+  fill: $rule;
+  opacity: 0.5;
+}
+.seg-boot {
+  fill: $uplink;
+  opacity: 0.35;
+}
+.seg-upload,
+.seg-flush {
+  fill: $uplink;
+  opacity: 0.6;
+}
+.seg-run {
+  fill: $uplink;
+}
+.seg-check,
+.seg-onprem,
+.seg-fallback {
+  fill: $pine;
+}
+.seg-wasted {
+  fill: $rule;
+}
+
+.co-deadline {
+  position: absolute;
+  top: 12px;
+  bottom: -2px;
+  width: 0;
+  border-left: 1.5px solid $ink;
+}
+
+.co-deadline-label {
+  position: absolute;
+  top: 0;
+  font-size: 11px;
+  line-height: 14px;
+  color: $ink-2;
+  white-space: nowrap;
+  transform: translateX(4px);
+
+  &.is-right {
+    transform: translateX(calc(-100% - 4px));
+  }
+}
+
+.co-strip {
+  display: block;
+  width: 100%;
+  height: 28px;
+  margin: 6px 0 2px;
+
+  .strip-base {
+    stroke: $rule;
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
+  }
+
+  .tick {
+    fill: rgba($ink, 0.55);
+  }
+
+  .tick-changed {
+    fill: $brick;
+  }
+}
+
+.co-caption {
+  font-size: 11px;
+  color: $ink-2;
+}
+
+.co-examples {
+  margin: 0 0 4px;
+  padding-left: 16px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+// ------------------------------------------------------------------ tables
+
+.co-table-wrap {
+  overflow-x: auto;
+  margin: 4px 0;
+}
+
+.co-table {
+  border-collapse: collapse;
+  font-size: 12px;
+  width: 100%;
+
+  th,
+  td {
+    text-align: left;
+    padding: 2px 10px 2px 0;
+    border-bottom: 1px solid $rule;
+    white-space: nowrap;
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  th {
+    font-weight: 500;
+    color: $ink-2;
+  }
+
+  .is-num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+// ------------------------------------------------------------------ the gate (the one bold element)
+
+.co-stage-gate {
+  padding-top: 4px;
+  padding-bottom: 18px;
+
+  .co-node {
+    margin-top: 16px;
+  }
+}
+
+.co-gate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px 0;
+  border-top: 2px solid $ink;
+  border-bottom: 2px solid $ink;
+}
+
+.co-gate-visual {
+  position: relative;
+  flex: none;
+  width: 92px;
+  height: 40px;
+  overflow: hidden;
+}
+
+// the candidate's output, a stacked block
+.co-gate-block {
+  position: absolute;
+  left: 0;
+  top: 6px;
+  width: 44px;
+  height: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition:
+    transform $gate-motion ease-out,
+    opacity $gate-motion ease-out;
+
+  span {
+    flex: 1;
+    background: $rule;
+    transition: background-color $gate-motion ease-out;
+  }
+}
+
+// the bar the output waits behind
+.co-gate-bar {
+  position: absolute;
+  left: 50px;
+  top: 0;
+  width: 5px;
+  height: 40px;
+  background: $ink;
+  transition: transform $gate-motion ease-out;
+}
+
+// the operator as written producing the output instead
+.co-gate-fallback {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 1px;
+  height: 3px;
+  background: $pine;
+  opacity: 0;
+}
+
+.co-gate-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.co-gate-word {
+  font-size: 26px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.1;
+  color: $ink;
+}
+
+.co-gate-note {
+  font-size: 12px;
+  color: $ink-2;
+}
+
+.co-gate[data-gate="held"] {
+  .co-gate-block span {
+    background: $amber;
+  }
+  .co-gate-word {
+    color: $amber;
+  }
+}
+
+.co-gate[data-gate="released"] {
+  .co-gate-block {
+    transform: translateX(46px);
+  }
+  .co-gate-block span {
+    background: $pine;
+  }
+  .co-gate-bar {
+    transform: translateY(-100%);
+  }
+  .co-gate-word {
+    color: $pine;
+  }
+}
+
+.co-gate[data-gate="dropped"] {
+  .co-gate-block span {
+    background: $brick;
+  }
+  .co-gate-block {
+    opacity: 0.85;
+  }
+  .co-gate-fallback {
+    opacity: 1;
+  }
+  .co-gate-word {
+    color: $brick;
+  }
+}
+
+.co-gate[data-gate="pending"] .co-gate-word {
+  color: $ink-2;
+}
+
+// ------------------------------------------------------------------ ledger events
+
+.co-events {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid $rule;
+  font-size: 12px;
+  color: $ink-2;
+
+  ol {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  li {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0 10px;
+    padding: 1px 0;
+  }
+
+  time {
+    color: $ink-2;
+    white-space: nowrap;
+  }
+
+  li[data-tone="bad"] .co-event-what {
+    color: $brick;
+  }
+  li[data-tone="good"] .co-event-what {
+    color: $pine;
+  }
+  li[data-tone="held"] .co-event-what {
+    color: $amber;
+  }
+}
+
+.co-events-head {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: $ink-2;
+}
+
+.co-event-what {
+  color: $ink;
+}
+
+.co-event-detail {
+  grid-column: 2;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .co-gate-block,
+  .co-gate-block span,
+  .co-gate-bar {
+    transition: none;
+  }
+}

@@ -36,15 +36,16 @@ export interface ExecutionSiteMenu {
   remainingBudgetUsd: number;
 }
 
-async function request<T>(url: string, token: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(url, { ...init, headers: createAuthHeaders(token) });
+/** A JSON call to the engine as the user; it fails on a non-2xx status, and never times out on its own. */
+export async function requestJson<T>(url: string, token: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(url, { ...init, headers: createAuthHeaders(token), timeout: false });
   if (!response.ok) throw new Error(`${url}: ${response.status} ${await response.text()}`);
   return (await response.json()) as T;
 }
 
 /** The deployment's execution sites and the caller's remaining budget. */
 export function fetchExecutionSiteMenu(executionEndpoint: string, token: string): Promise<ExecutionSiteMenu> {
-  return request(`${executionEndpoint}/api/execution-site/menu`, token);
+  return requestJson(`${executionEndpoint}/api/execution-site/menu`, token);
 }
 
 /** The site a requirement would resolve to now, or why none would. */
@@ -53,7 +54,7 @@ export function resolveExecutionSite(
   token: string,
   requirement: SiteRequirement
 ): Promise<{ site?: string; error?: string }> {
-  return request(`${executionEndpoint}/api/execution-site/resolve`, token, {
+  return requestJson(`${executionEndpoint}/api/execution-site/resolve`, token, {
     method: "POST",
     body: JSON.stringify(requirement),
   });

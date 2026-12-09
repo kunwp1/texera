@@ -27,6 +27,7 @@ import org.apache.texera.amber.engine.site.SiteProvider.{
   shellQuote
 }
 import org.apache.texera.common.config.SiteProfile
+import org.apache.texera.common.util.RetryUtil
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.ec2.Ec2Client
 import software.amazon.awssdk.services.ec2.model._
@@ -133,31 +134,36 @@ class Ec2SiteProvider(settings: Ec2Settings) extends SiteProvider with LazyLoggi
       case e: Throwable =>
         // Keep the original error: a failing terminate must not hide why the start failed. The
         // instance still ends itself at the lifetime cap, and the reaper finds it by its tags.
-        try release(instanceId)
+        // Just after the launch EC2 may not know the id yet, so NotFound is retried briefly.
+        try RetryUtil.withBackoff(
+          s"stop $instanceId",
+          maxAttempts = 6,
+          initialDelayMillis = 1000,
+          onRetry = attempt => logger.warn(attempt.message),
+          maxDelayMillis = 8000,
+          shouldRetry = {
+            case e: Ec2Exception => Ec2SiteProvider.isNotFound(e)
+            case _               => false
+          }
+        )(ec2.terminateInstances(terminateRequest(instanceId)))
         catch { case releaseError: Throwable => e.addSuppressed(releaseError) }
         throw e
     }
   }
 
-  private def awaitPublicIp(instanceId: String): String = {
-    val deadline = System.nanoTime() + Duration.ofMinutes(5).toNanos
-    while (System.nanoTime() < deadline) {
-      val instance = ec2
-        .describeInstances(DescribeInstancesRequest.builder().instanceIds(instanceId).build())
-        .reservations()
-        .asScala
-        .flatMap(_.instances().asScala)
-        .headOption
-      instance.map(_.state().name()) match {
-        case Some(InstanceStateName.RUNNING) if instance.get.publicIpAddress() != null =>
-          return instance.get.publicIpAddress()
-        case Some(InstanceStateName.SHUTTING_DOWN | InstanceStateName.TERMINATED) =>
-          throw new IllegalStateException(s"instance $instanceId terminated while starting")
-        case _ => Thread.sleep(3000)
-      }
-    }
-    throw new IllegalStateException(s"instance $instanceId had no public address after 5 minutes")
-  }
+  private def awaitPublicIp(instanceId: String): String =
+    Ec2SiteProvider.pollPublicIp(
+      instanceId,
+      () =>
+        ec2
+          .describeInstances(DescribeInstancesRequest.builder().instanceIds(instanceId).build())
+          .reservations()
+          .asScala
+          .flatMap(_.instances().asScala)
+          .headOption,
+      Duration.ofMinutes(5),
+      () => Thread.sleep(3000)
+    )
 
   private[site] def userData(request: ProvisionRequest): String = {
     val user = settings.sshUser
@@ -232,11 +238,12 @@ class Ec2SiteProvider(settings: Ec2Settings) extends SiteProvider with LazyLoggi
     else if (profile.architecture == "arm64") settings.armImage
     else settings.cpuImage
 
+  private def terminateRequest(machineId: String): TerminateInstancesRequest =
+    TerminateInstancesRequest.builder().instanceIds(machineId).build()
+
   override def release(machineId: String): Unit =
-    try ec2.terminateInstances(TerminateInstancesRequest.builder().instanceIds(machineId).build())
-    catch {
-      case e: Ec2Exception if e.awsErrorDetails().errorCode() == "InvalidInstanceID.NotFound" => ()
-    }
+    try ec2.terminateInstances(terminateRequest(machineId))
+    catch { case e: Ec2Exception if Ec2SiteProvider.isNotFound(e) => () }
 
   override def listOwned(owner: String): Seq[OwnedMachine] =
     ec2
@@ -259,4 +266,50 @@ class Ec2SiteProvider(settings: Ec2Settings) extends SiteProvider with LazyLoggi
         )
       }
       .toSeq
+}
+
+object Ec2SiteProvider {
+
+  private val Dead = Set(
+    InstanceStateName.SHUTTING_DOWN,
+    InstanceStateName.TERMINATED,
+    InstanceStateName.STOPPING,
+    InstanceStateName.STOPPED
+  )
+
+  /** EC2 does not know the instance: it is gone, or, right after its launch, not visible yet. */
+  private[site] def isNotFound(e: Ec2Exception): Boolean =
+    Option(e.awsErrorDetails()).exists(_.errorCode() == "InvalidInstanceID.NotFound")
+
+  /**
+    * Polls `describe` until the instance runs with a public address and returns it. Right after
+    * a launch EC2 may not know the instance's id yet, and a throttled call has no answer yet
+    * either; neither is a failure.
+    */
+  private[site] def pollPublicIp(
+      instanceId: String,
+      describe: () => Option[Instance],
+      timeout: Duration,
+      pause: () => Unit
+  ): String = {
+    val deadline = System.nanoTime() + timeout.toNanos
+    while (System.nanoTime() < deadline) {
+      val instance =
+        try describe()
+        catch { case e: Ec2Exception if isNotFound(e) || e.isThrottlingException => None }
+      instance match {
+        case Some(i)
+            if i.state().name() == InstanceStateName.RUNNING && i.publicIpAddress() != null =>
+          return i.publicIpAddress()
+        case Some(i) if Dead(i.state().name()) =>
+          throw new IllegalStateException(
+            s"instance $instanceId went ${i.state().name()} while starting"
+          )
+        case _ => pause()
+      }
+    }
+    throw new IllegalStateException(
+      s"instance $instanceId had no public address after ${timeout.toSeconds} s"
+    )
+  }
 }

@@ -19,7 +19,7 @@ import pyarrow as pa
 from pyiceberg.catalog import Catalog
 from pyiceberg.schema import Schema
 from pyiceberg.table import Table
-from tenacity import retry, stop_after_attempt, wait_random_exponential
+from tenacity import retry, stop_after_delay, wait_random_exponential
 from typing import List, TypeVar, Callable, Iterable
 
 from core.storage.model.buffered_item_writer import BufferedItemWriter
@@ -100,8 +100,10 @@ class IcebergTableWriter(BufferedItemWriter[T]):
 
         def append_to_table_with_retry(pa_df: pa.Table) -> None:
             @retry(
-                wait=wait_random_exponential(0.001, 10),
-                stop=stop_after_attempt(10),
+                # many workers (e.g. on a rented machine whose catalog is remote) may
+                # commit to one table at once, so retry for a while, not a few times
+                wait=wait_random_exponential(0.01, 15),
+                stop=stop_after_delay(900),
                 reraise=True,
             )
             def append_with_retry():

@@ -294,3 +294,15 @@ export function buildSystemPrompt(metadataStore: WorkflowSystemMetadata, allowed
   const base = SYSTEM_PROMPT_TEMPLATE.replace("{{OPERATOR_SCHEMA}}", operatorSchemas);
   return extraSections.length > 0 ? `${base}\n${extraSections.join("\n\n")}\n` : base;
 }
+
+// Guidance for the certify-as-you-build tools (agent/certify); not part of the default prompt while they are parked.
+export const CERTIFY_PROMPT_SECTION = `## Speed, cost and unchanged results
+
+Each operator you add or modify is run at once on a sample (the first rows of each source) on the default computing unit; its result shows how long that took. The user sees, for every output, what it needs and whether it is unchanged, certified, or an unchecked change.
+
+- **State the brief first**: When the user asks to build or speed up a workflow, call \`setBrief\` before the first operator with the goal and any deadline or budget they gave. Do not invent a deadline or budget.
+- **Treat the first working version as the original**: The first version of each operator that runs is what "unchanged results" means. Any later change that could alter results (another model, a smaller or quantized model, a rewrite with batching or lower precision, a keyword rule instead of a model, a rented machine) is a substitution.
+- **Every output has a requirement**: A chart needs its numbers within 0.01; a table needs every value unchanged. If the user says how an output is used (for example "I only skim this", or "this goes to the newsroom"), set it with \`setOutputRequirement\`.
+- **Check substitutions before relying on them**: After a substitution, call \`compareWithOriginal\` (pass \`sites\` to try a machine before assigning it). Keep a substitution only if every output that reads it is certified, or the user accepts what the comparison found. An exact output that is "not certifiable from a sample" needs either the same code path or a full comparison (\`rows: "all"\`), or the user's consent.
+- **Never claim results are unchanged without a comparison**: End your answer with each output's status as \`compareWithOriginal\` reported it. If you changed something you did not compare, say so.
+- **Speed up only what is slow**: Use an operator's sample time to judge whether it would break the deadline on the full data; estimate or try machines only for operators that would.`;

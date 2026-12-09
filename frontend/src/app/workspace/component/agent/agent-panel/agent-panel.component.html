@@ -130,9 +130,34 @@
           </div>
         </ng-template>
         <ng-template nz-tab>
-          <texera-agent-chat
-            [agentInfo]="agent"
-            [isActive]="activeAgentId === agent.id"></texera-agent-chat>
+          <div class="agent-view">
+            <div
+              class="agent-view-toggle"
+              role="group"
+              aria-label="Agent view">
+              <button
+                type="button"
+                [class.is-selected]="!showsCheckedOffload(agent.id)"
+                [attr.aria-pressed]="!showsCheckedOffload(agent.id)"
+                (click)="setCheckedOffloadView(agent.id, false)">
+                Chat
+              </button>
+              <button
+                type="button"
+                [class.is-selected]="showsCheckedOffload(agent.id)"
+                [attr.aria-pressed]="showsCheckedOffload(agent.id)"
+                (click)="setCheckedOffloadView(agent.id, true)">
+                Checked offload
+              </button>
+            </div>
+            <texera-agent-chat
+              [hidden]="showsCheckedOffload(agent.id)"
+              [agentInfo]="agent"
+              [isActive]="activeAgentId === agent.id"></texera-agent-chat>
+            @if (showsCheckedOffload(agent.id)) {
+            <texera-checked-offload-panel [agentId]="agent.id"></texera-checked-offload-panel>
+            }
+          </div>
         </ng-template>
       </nz-tab>
     </nz-tabs>

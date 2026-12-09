@@ -60,6 +60,7 @@ import org.scalatest.matchers.should.Matchers
 
 import io.reactivex.rxjava3.disposables.Disposable
 
+import org.apache.texera.amber.core.virtualidentity.ExecutionIdentity
 import java.net.URI
 import java.time.Instant
 import java.util.UUID
@@ -249,7 +250,8 @@ class WorkflowWebsocketResourceSpec
     override def initExecutionService(
         req: WorkflowExecuteRequest,
         userOpt: Option[User],
-        sessionUri: URI
+        sessionUri: URI,
+        onExecutionId: ExecutionIdentity => Unit
     ): Unit = {
       initCalls = initCalls :+ ((req, userOpt, sessionUri))
       publishThenFail.foreach { execution =>

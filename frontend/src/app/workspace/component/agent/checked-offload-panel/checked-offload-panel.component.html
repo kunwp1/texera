@@ -1,0 +1,745 @@
+<!--
+ Licensed to the Apache Software Foundation (ASF) under one
+ or more contributor license agreements.  See the NOTICE file
+ distributed with this work for additional information
+ regarding copyright ownership.  The ASF licenses this file
+ to you under the Apache License, Version 2.0 (the
+ "License"); you may not use this file except in compliance
+ with the License.  You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing,
+ software distributed under the License is distributed on an
+ "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ KIND, either express or implied.  See the License for the
+ specific language governing permissions and limitations
+ under the License.
+-->
+
+<div class="co">
+  <!-- Header: operator, edit history, propose -->
+  <header class="co-head">
+    <div class="co-title-row">
+      <h5 class="co-operator">{{ selected?.operatorName || "Checked offload" }}</h5>
+      @if (view && view.edits.length) {
+      <div
+        class="co-chips"
+        role="group"
+        aria-label="Edit history">
+        <span class="co-muted">Edits</span>
+        @for (e of view.edits; track e.id; let i = $index) {
+        <button
+          type="button"
+          class="co-chip"
+          [class.is-selected]="e.id === selectedEditId"
+          [attr.aria-pressed]="e.id === selectedEditId"
+          [attr.aria-label]="'Edit ' + (i + 1) + ', ' + kindLabel(e.edit.kind) + ', ' + statusLabel(e.status)"
+          [title]="kindLabel(e.edit.kind) + ', ' + statusLabel(e.status)"
+          (click)="selectEdit(e.id)">
+          <span
+            class="co-dot"
+            [attr.data-tone]="statusTone(e.status)"></span>
+          {{ i + 1 }}
+        </button>
+        }
+      </div>
+      }
+    </div>
+
+    <div
+      class="co-propose"
+      role="group"
+      aria-label="Propose an edit">
+      <span class="co-muted">Propose</span>
+      @for (k of editKinds; track k.kind) {
+      <button
+        type="button"
+        class="co-btn"
+        [class.is-selected]="proposeKind === k.kind"
+        [attr.aria-expanded]="proposeKind === k.kind"
+        (click)="openPropose(k.kind)">
+        {{ k.label }}
+      </button>
+      }
+    </div>
+
+    @if (proposeKind) {
+    <form
+      class="co-form"
+      (ngSubmit)="submitPropose()">
+      <label class="co-field">
+        <span class="co-label">Operator</span>
+        <select
+          name="operatorId"
+          class="co-input"
+          [(ngModel)]="form.operatorId"
+          (ngModelChange)="onOperatorChange()">
+          <option
+            [ngValue]="undefined"
+            disabled>
+            Choose an operator
+          </option>
+          @for (op of operators; track op.operatorId) {
+          <option [ngValue]="op.operatorId">{{ op.name }}</option>
+          }
+        </select>
+      </label>
+      @if (operatorsError) {
+      <p class="co-error">Operators could not be loaded: {{ operatorsError }}</p>
+      } @if (proposeKind === "keep") {
+      <p class="co-muted">Keep runs the operator as written, on-prem. It declares nothing.</p>
+      } @if (proposeKind === "parallelize") {
+      <div class="co-field">
+        <span class="co-label">Key columns</span>
+        <nz-select
+          name="key"
+          nzMode="multiple"
+          nzPlaceHolder="None: every row is independent"
+          [nzDisabled]="!formOperator"
+          [(ngModel)]="form.key">
+          @for (c of formOperator?.columns ?? []; track c) {
+          <nz-option
+            [nzValue]="c"
+            [nzLabel]="c"></nz-option>
+          }
+        </nz-select>
+      </div>
+      <label class="co-check">
+        <input
+          type="checkbox"
+          name="ordered"
+          [(ngModel)]="form.ordered" />
+        The operator depends on row order within a key
+      </label>
+      <label class="co-field">
+        <span class="co-label">Rewrite (optional; empty runs the operator as written)</span>
+        <textarea
+          name="code"
+          class="co-input co-code"
+          rows="5"
+          spellcheck="false"
+          [(ngModel)]="form.code"></textarea>
+      </label>
+      } @if (proposeKind === "cut") {
+      <label class="co-field">
+        <span class="co-label">Front part, runs on-prem</span>
+        <textarea
+          name="frontCode"
+          class="co-input co-code"
+          rows="4"
+          spellcheck="false"
+          required
+          [(ngModel)]="form.frontCode"></textarea>
+      </label>
+      <label class="co-field">
+        <span class="co-label">Back part, runs in the cloud</span>
+        <textarea
+          name="backCode"
+          class="co-input co-code"
+          rows="4"
+          spellcheck="false"
+          required
+          [(ngModel)]="form.backCode"></textarea>
+      </label>
+      <div class="co-field">
+        <span class="co-label">Columns passed across the uplink</span>
+        <nz-select
+          name="passes"
+          nzMode="multiple"
+          nzPlaceHolder="Choose columns"
+          [nzDisabled]="!formOperator"
+          [(ngModel)]="form.passes">
+          @for (c of formOperator?.columns ?? []; track c) {
+          <nz-option
+            [nzValue]="c"
+            [nzLabel]="c"></nz-option>
+          }
+        </nz-select>
+      </div>
+      } @if (proposeKind !== "keep") {
+      <div class="co-field">
+        <span class="co-label">Environment (packages the code imports; press enter after each)</span>
+        <nz-select
+          name="environment"
+          nzMode="tags"
+          nzPlaceHolder="e.g. numpy==1.26.4"
+          [(ngModel)]="form.environment"></nz-select>
+      </div>
+      } @if (submitError) {
+      <p class="co-error">{{ submitError }}</p>
+      }
+      <div class="co-form-actions">
+        <button
+          type="submit"
+          class="co-btn co-btn-primary"
+          [disabled]="!canSubmit">
+          {{ submitting ? "Submitting" : "Propose and run" }}
+        </button>
+        <button
+          type="button"
+          class="co-btn co-btn-quiet"
+          (click)="cancelPropose()">
+          Cancel
+        </button>
+      </div>
+    </form>
+    }
+
+    <!-- Terms -->
+    @if (view) {
+    <div class="co-terms">
+      <label class="co-term">
+        <span class="co-label">Deadline</span>
+        <input
+          type="number"
+          class="co-input co-num"
+          min="0.1"
+          step="0.5"
+          [(ngModel)]="deadlineMinutes"
+          (focus)="onTermsFocus()"
+          (blur)="onTermsBlur()"
+          (change)="saveDeadline()" />
+        <span class="co-muted">min</span>
+      </label>
+      <label class="co-term">
+        <span class="co-label">Budget</span>
+        <span class="co-muted">$</span>
+        <input
+          type="number"
+          class="co-input co-num"
+          min="0"
+          step="0.5"
+          [(ngModel)]="budgetDollars"
+          (focus)="onTermsFocus()"
+          (blur)="onTermsBlur()"
+          (change)="saveBudget()" />
+      </label>
+      <label class="co-term">
+        <span class="co-label">Plan for input ×</span>
+        <input
+          type="number"
+          class="co-input co-num"
+          min="1"
+          step="1"
+          [(ngModel)]="scale"
+          (focus)="onTermsFocus()"
+          (blur)="onTermsBlur()"
+          (change)="saveScale()" />
+      </label>
+      <label class="co-term co-check">
+        <input
+          type="checkbox"
+          [(ngModel)]="useSites"
+          (ngModelChange)="saveUseSites()" />
+        Rent machines
+      </label>
+      @if (rejectedSoFar.length) {
+      <span class="co-term co-muted">
+        Rejected so far: @for (f of rejectedSoFar; track f.label) {
+        <span class="co-pair"
+          ><span class="co-pair-label">{{ f.label }}</span> <span class="co-num-text">{{ f.value }}</span></span
+        >
+        }
+      </span>
+      }
+    </div>
+    @if (termsError) {
+    <p class="co-error">{{ termsError }}</p>
+    } }
+  </header>
+
+  @if (loadError) {
+  <p
+    class="co-status"
+    role="status">
+    Could not load the ledger: {{ loadError }}. Trying again.
+  </p>
+  } @if (view && !view.edits.length) {
+  <p class="co-empty">
+    Ask the agent to speed up a slow operator, or propose an edit above.
+    @if (!exampleLoaded) {
+    <button
+      type="button"
+      class="co-link"
+      (click)="loadExample()">
+      Load the read QC example
+    </button>
+    } @else { The read QC example is on the canvas; reload the page to see it. }
+  </p>
+  } @if (!view && !loadError) {
+  <p
+    class="co-status"
+    role="status">
+    Loading the ledger.
+  </p>
+  }
+
+  <!-- The ledger rail for the selected edit -->
+  @if (selected; as r) {
+  <ol
+    class="co-rail"
+    aria-label="Ledger for the selected edit">
+    <!-- Proposal -->
+    <li
+      class="co-stage"
+      [attr.data-tone]="proposalTone()">
+      <span
+        class="co-node"
+        aria-hidden="true"></span>
+      <div class="co-body">
+        <p class="co-stage-head"><strong>{{ kindLabel(r.edit.kind) }}</strong>, {{ proposerText(r) }}</p>
+        <dl class="co-pairs">
+          @for (d of declarations(r); track d.label) {
+          <div class="co-pair">
+            <dt class="co-pair-label">{{ d.label }}</dt>
+            <dd>{{ d.value }}</dd>
+          </div>
+          }
+        </dl>
+        @for (c of codeBlocks(r); track c.label) {
+        <details class="co-details">
+          <summary>{{ c.label }}</summary>
+          <pre class="co-pre">{{ c.value }}</pre>
+        </details>
+        }
+      </div>
+    </li>
+
+    <!-- Declarations -->
+    <li
+      class="co-stage"
+      [attr.data-tone]="declarationsTone(r)">
+      <span
+        class="co-node"
+        aria-hidden="true"></span>
+      <div class="co-body">
+        @switch (declarationsTone(r)) { @case ("failed") {
+        <p class="co-stage-head">Declarations do not hold</p>
+        <ul class="co-errors">
+          @for (err of r.declarationErrors; track $index) {
+          <li>{{ err }}</li>
+          }
+        </ul>
+        <p class="co-muted">The engine declined the edit and ran nothing.</p>
+        } @case ("passed") {
+        <p class="co-stage-head">@if (r.edit.kind === "keep") { Nothing to declare } @else { Declarations hold }</p>
+        } @default {
+        <p class="co-stage-head co-muted">Declarations not checked yet</p>
+        } }
+      </div>
+    </li>
+
+    <!-- Plan -->
+    <li
+      class="co-stage"
+      [attr.data-tone]="planTone(r)">
+      <span
+        class="co-node"
+        aria-hidden="true"></span>
+      <div class="co-body">
+        @if (!r.plan) {
+        <p class="co-stage-head co-muted">Not planned yet</p>
+        } @else {
+        <p class="co-stage-head">Plan</p>
+        @if (view && view.terms.useSites === false) {
+        <p class="co-muted">
+          Rehearsal: the candidate's workers ran on the computing unit; the plan is for the rented machines.
+        </p>
+        } @if (r.plan.noPlanFits) {
+        <p>{{ r.plan.noPlanFits }}</p>
+        } @if (r.plan.chosen; as p) { @if (planBar(r); as bar) {
+        <div class="co-instrument">
+          <svg
+            class="co-plan-bar"
+            viewBox="0 0 100 14"
+            preserveAspectRatio="none"
+            role="img"
+            [attr.aria-label]="
+                      'If admitted, finishes in ' + secs(p.seconds) + ' against a deadline of ' + secs(bar.deadlineSeconds)
+                    ">
+            <rect
+              class="seg-track"
+              x="0"
+              y="0"
+              width="100"
+              height="14"></rect>
+            @for (s of bar.segments; track $index) {
+            <rect
+              [attr.class]="s.cls"
+              [attr.x]="s.x"
+              y="0"
+              [attr.width]="s.width"
+              height="14">
+              <title>{{ s.label }}, {{ secs(s.seconds) }}</title>
+            </rect>
+            }
+          </svg>
+          <svg
+            class="co-plan-bar co-plan-bar-thin"
+            viewBox="0 0 100 6"
+            preserveAspectRatio="none"
+            role="img"
+            [attr.aria-label]="'If rejected, finishes in ' + secs(p.secondsIfRejected)">
+            @for (s of bar.rejected; track $index) {
+            <rect
+              [attr.class]="s.cls"
+              [attr.x]="s.x"
+              y="0"
+              [attr.width]="s.width"
+              height="6">
+              <title>{{ s.label }}, {{ secs(s.seconds) }}</title>
+            </rect>
+            }
+          </svg>
+          <span
+            class="co-deadline"
+            [style.left.%]="bar.deadlineX"
+            aria-hidden="true"></span>
+          <span
+            class="co-deadline-label"
+            [class.is-right]="bar.deadlineX > 70"
+            [style.left.%]="bar.deadlineX"
+            >deadline {{ secs(bar.deadlineSeconds) }}</span
+          >
+        </div>
+        <dl class="co-legend">
+          @for (s of bar.segments; track $index) {
+          <div class="co-pair">
+            <dt class="co-pair-label">
+              <span
+                class="co-swatch"
+                [attr.data-seg]="s.cls"></span
+              >{{ s.label }}
+            </dt>
+            <dd>{{ secs(s.seconds) }}</dd>
+          </div>
+          }
+        </dl>
+        }
+        <dl class="co-pairs">
+          <div class="co-pair">
+            <dt class="co-pair-label">If admitted</dt>
+            <dd [class.co-miss]="!p.meetsDeadline">
+              {{ secs(p.seconds) }}{{ p.meetsDeadline ? "" : ", misses the deadline" }}
+            </dd>
+          </div>
+          <div class="co-pair">
+            <dt class="co-pair-label">If rejected</dt>
+            <dd [class.co-miss]="!p.meetsDeadlineIfRejected">
+              {{ secs(p.secondsIfRejected) }}{{ p.meetsDeadlineIfRejected ? "" : ", misses the deadline" }}
+            </dd>
+          </div>
+          <div class="co-pair">
+            <dt class="co-pair-label">Cost</dt>
+            <dd [class.co-miss]="!p.withinBudget">
+              {{ dollars(p.dollars) }}{{ p.withinBudget ? "" : ", over budget" }}
+            </dd>
+          </div>
+          <div class="co-pair">
+            <dt class="co-pair-label">Machines</dt>
+            <dd>{{ machinesText(p) }}</dd>
+          </div>
+          @if (p.checkSeconds > 0) {
+          <div class="co-pair">
+            <dt class="co-pair-label">Unhidden check</dt>
+            <dd>{{ secs(p.checkSeconds) }}</dd>
+          </div>
+          }
+        </dl>
+        @if (p.note) {
+        <p class="co-muted">{{ p.note }}</p>
+        } } @if (r.plan.considered.length) {
+        <button
+          type="button"
+          class="co-link"
+          [attr.aria-expanded]="showConsidered"
+          (click)="toggleConsidered()">
+          {{ showConsidered ? "Hide" : "Show" }} {{ r.plan.considered.length }} considered plan{{
+          r.plan.considered.length === 1 ? "" : "s" }}
+        </button>
+        @if (showConsidered) {
+        <div class="co-table-wrap">
+          <table class="co-table">
+            <thead>
+              <tr>
+                <th scope="col">Edit</th>
+                <th scope="col">Machines</th>
+                <th
+                  scope="col"
+                  class="is-num">
+                  Admitted
+                </th>
+                <th
+                  scope="col"
+                  class="is-num">
+                  Rejected
+                </th>
+                <th
+                  scope="col"
+                  class="is-num">
+                  Cost
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (c of r.plan.considered; track $index) {
+              <tr [title]="c.note">
+                <td>{{ kindLabel(c.edit) }}</td>
+                <td>{{ c.instance ? c.machines + " × " + c.instance : "on-prem" }}</td>
+                <td
+                  class="is-num"
+                  [class.co-miss]="!c.meetsDeadline">
+                  {{ secs(c.seconds) }}
+                </td>
+                <td
+                  class="is-num"
+                  [class.co-miss]="!c.meetsDeadlineIfRejected">
+                  {{ secs(c.secondsIfRejected) }}
+                </td>
+                <td
+                  class="is-num"
+                  [class.co-miss]="!c.withinBudget">
+                  {{ dollars(c.dollars) }}
+                </td>
+              </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+        <p class="co-muted">The uplink caps useful vCPUs at {{ num(r.plan.uplinkVcpuCap) }}.</p>
+        } } }
+      </div>
+    </li>
+
+    <!-- Check -->
+    <li
+      class="co-stage"
+      [attr.data-tone]="checkTone(r)">
+      <span
+        class="co-node"
+        aria-hidden="true"></span>
+      <div class="co-body">
+        @if (r.check; as c) {
+        <p class="co-stage-head">
+          Check sample
+          <span class="co-num-text co-muted">{{ num(c.sampledRows) }} of {{ big(c.ofRows) }} rows</span>
+        </p>
+        @if (keyStrip(r); as strip) { @if (strip.ticks.length) {
+        <svg
+          class="co-strip"
+          viewBox="0 0 1000 28"
+          preserveAspectRatio="none"
+          role="img"
+          [attr.aria-label]="
+                    num(c.duplicatedKeys) + ' duplicated keys sampled, ' + num(c.outputsChanged) + ' output keys differ'
+                  ">
+          <line
+            class="strip-base"
+            x1="0"
+            y1="27.5"
+            x2="1000"
+            y2="27.5"></line>
+          @for (t of strip.ticks; track $index) {
+          <rect
+            [attr.class]="t.changed ? 'tick tick-changed' : 'tick'"
+            [attr.x]="t.x"
+            [attr.y]="t.tall ? 2 : 16"
+            [attr.width]="strip.width"
+            [attr.height]="t.tall ? 26 : 12"></rect>
+          }
+        </svg>
+        <p class="co-caption">
+          Tall ticks are duplicated keys, short ticks the rest of the sample{{ strip.keysPerTick > 1 ? "; one tick is
+          about " + strip.keysPerTick + " keys" : "" }}.
+        </p>
+        } } @if (c.verdict === "error") {
+        <p>
+          <span class="co-bad">The candidate failed on the sample</span>
+          @if (c.error) { : {{ c.error }} }
+        </p>
+        } @else if (c.outputsChanged > 0) {
+        <p>
+          <span class="co-bad">{{ num(c.outputsChanged) }} of {{ num(c.outputsCompared) }} output keys differ</span>
+        </p>
+        } @else {
+        <p>All {{ num(c.outputsCompared) }} compared output keys match the operator as written.</p>
+        } @if (c.examples.length) {
+        <ul class="co-examples">
+          @for (ex of c.examples.slice(0, 5); track $index) {
+          <li>{{ ex }}</li>
+          }
+        </ul>
+        }
+        <dl class="co-pairs">
+          <div class="co-pair">
+            <dt class="co-pair-label">Duplicated keys</dt>
+            <dd>{{ num(c.duplicatedKeys) }}</dd>
+          </div>
+          <div class="co-pair">
+            <dt class="co-pair-label">Row order within a key</dt>
+            <dd [class.co-bad]="c.orderSensitive">{{ c.orderSensitive ? "changes the output" : "does not matter" }}</dd>
+          </div>
+          <div class="co-pair">
+            <dt class="co-pair-label">Check time</dt>
+            <dd>{{ secs(c.seconds) }}</dd>
+          </div>
+          @if (r.sample; as s) {
+          <div class="co-pair">
+            <dt class="co-pair-label">Sample</dt>
+            <dd>
+              {{ s.mode === "complete" ? "complete: every duplicated key" : "budgeted: 1 in " + num(s.keyRate) + "
+              duplicated keys" }}
+            </dd>
+          </div>
+          }
+        </dl>
+        @if (c.lostFirstCopies > 0) {
+        <p>
+          {{ num(c.lostFirstCopies) }} duplicated key{{ c.lostFirstCopies === 1 ? "" : "s" }} lost a first copy to the
+          memory bound, so the sample is not key-complete.
+        </p>
+        } @if (r.sample?.mode === "budgeted" && r.sample?.missBound; as mb) {
+        <p class="co-muted">
+          Chance of missing an edit that breaks at least {{ num(mb.brokenKeys) }} keys: at most {{
+          percent(mb.probability) }}.
+        </p>
+        } @if (c.trickle; as t) {
+        <p>
+          During the run, {{ num(t.keys) }} hidden keys were checked on all their rows: @if (t.changed > 0) {
+          <span class="co-bad">{{ num(t.changed) }} differ</span>
+          } @else { none differ }.
+        </p>
+        @if (t.examples.length) {
+        <ul class="co-examples">
+          @for (ex of t.examples.slice(0, 5); track $index) {
+          <li>{{ ex }}</li>
+          }
+        </ul>
+        } } } @else if (r.status === "running") {
+        <p class="co-stage-head">Checking the sample</p>
+        @if (r.sample; as s) {
+        <p class="co-muted">
+          {{ s.mode === "complete" ? "Every duplicated key goes into the sample." : "A salted 1 in " + num(s.keyRate) +
+          " of duplicated keys goes into the sample." }}
+        </p>
+        } } @else {
+        <p class="co-stage-head co-muted">Not checked yet</p>
+        }
+      </div>
+    </li>
+
+    <!-- Gate -->
+    <li
+      class="co-stage co-stage-gate"
+      [attr.data-tone]="gateTone(r)">
+      <span
+        class="co-node"
+        aria-hidden="true"></span>
+      <div class="co-body">
+        <div
+          class="co-gate"
+          [attr.data-gate]="gateState(r)"
+          role="status"
+          aria-live="polite">
+          <div
+            class="co-gate-visual"
+            aria-hidden="true">
+            <span class="co-gate-block">
+              <span></span>
+              <span></span>
+              <span></span>
+            </span>
+            <span class="co-gate-bar"></span>
+            <span class="co-gate-fallback"></span>
+          </div>
+          <div class="co-gate-text">
+            <span class="co-gate-word">{{ gateWord(r) }}</span>
+            <span class="co-gate-note">{{ gateNote(r) }}</span>
+          </div>
+        </div>
+        @if (r.released; as rel) {
+        <p class="co-muted">
+          The result {{ rel.by === "candidate" ? "the candidate produced" : "the operator as written produced" }}, first
+          rows.
+        </p>
+        @if (previewRows(r).length) {
+        <div class="co-table-wrap">
+          <table class="co-table">
+            <thead>
+              <tr>
+                @for (col of previewColumns(r); track col) {
+                <th scope="col">{{ col }}</th>
+                }
+              </tr>
+            </thead>
+            <tbody>
+              @for (row of previewRows(r); track $index) {
+              <tr>
+                @for (col of previewColumns(r); track col) {
+                <td>{{ cell(row[col]) }}</td>
+                }
+              </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+        } }
+      </div>
+    </li>
+
+    <!-- Question -->
+    @if (r.question; as q) {
+    <li
+      class="co-stage"
+      [attr.data-tone]="q.answer ? 'passed' : 'held'">
+      <span
+        class="co-node co-node-question"
+        aria-hidden="true"></span>
+      <div class="co-body">
+        <p class="co-stage-head">{{ q.text }}</p>
+        @if (q.answer) {
+        <p class="co-muted">You answered: {{ answerLabel(r) }}</p>
+        } @else {
+        <div
+          class="co-options"
+          role="group"
+          [attr.aria-label]="q.text">
+          @for (o of q.options; track o.id) {
+          <button
+            type="button"
+            class="co-btn"
+            [disabled]="!!answeringQuestion"
+            (click)="answer(r, o.id)">
+            {{ o.label }}
+          </button>
+          }
+        </div>
+        @if (answerError) {
+        <p class="co-error">{{ answerError }}</p>
+        } }
+      </div>
+    </li>
+    }
+  </ol>
+
+  <!-- Ledger events -->
+  @if (r.ledger.length) {
+  <section
+    class="co-events"
+    aria-label="Ledger events">
+    <h6 class="co-events-head">Ledger</h6>
+    <ol>
+      @for (e of r.ledger; track $index) {
+      <li [attr.data-tone]="e.tone">
+        <time class="co-num-text">{{ eventTime(e, r.ledger[0]) }}</time>
+        <span class="co-event-what">{{ e.what }}</span>
+        @if (e.detail) {
+        <span class="co-event-detail">{{ e.detail }}</span>
+        }
+      </li>
+      }
+    </ol>
+  </section>
+  } }
+</div>

@@ -131,6 +131,8 @@ export const operatorStateClass = "texera-operator-state";
 export const operatorCoeditorEditingClass = "texera-operator-coeditor-editing";
 export const operatorCoeditorChangedPropertyClass = "texera-operator-coeditor-changed-property";
 export const operatorAgentActionProgressClass = "texera-operator-agent-action-progress";
+/** where an operator runs (this computer, a rented machine) and, for the engine's gate, its verdict */
+export const operatorPlaceClass = "texera-operator-place";
 
 export const operatorIconClass = "texera-operator-icon";
 export const operatorNameClass = "texera-operator-name";
@@ -160,6 +162,7 @@ class TexeraCustomJointElement extends joint.shapes.devs.Model {
       <text class="${operatorCoeditorEditingClass}"></text>
       <text class="${operatorCoeditorChangedPropertyClass}"></text>
       <text class="${operatorAgentActionProgressClass}"></text>
+      <text class="${operatorPlaceClass}"></text>
       <image class="${operatorViewResultIconClass}"></image>
       <image class="${operatorReuseCacheIconClass}"></image>
       <text class="${operatorCoeditorEditingClass}"></text>
@@ -871,6 +874,16 @@ export class JointUIService {
         "y-alignment": "middle",
         "x-alignment": "middle",
       },
+      [`.${operatorPlaceClass}`]: {
+        text: "",
+        "font-size": "11px",
+        "font-weight": 600,
+        "ref-x": 0.5,
+        "ref-y": 98,
+        ref: "rect.body",
+        "y-alignment": "middle",
+        "x-alignment": "middle",
+      },
       ".texera-operator-friendly-name": {
         text: operatorFriendlyName,
         fill: "#888888",
@@ -1086,6 +1099,30 @@ export class JointUIService {
         "font-weight": "bold",
         visibility: "visible",
       },
+    });
+  }
+
+  /**
+   * Marks where an operator runs, with a line of text under its name and a tint of its body. The tint owns only
+   * `rect.body/fill`, so it coexists with the execution-status border. An empty text clears the mark.
+   */
+  public showOperatorPlace(jointPaper: joint.dia.Paper, operatorID: string, text: string, color: string, tint: string): void {
+    const element = jointPaper.getModelById(operatorID);
+    if (!element) return;
+    element.attr({
+      [`.${operatorPlaceClass}`]: { text, fill: color },
+      "rect.body": { fill: tint },
+    });
+  }
+
+  /** Draws a link as data crossing the network to another machine (dashed, in the given color), or plain again. */
+  public showLinkCrossesNetwork(jointPaper: joint.dia.Paper, linkID: string, color: string | undefined): void {
+    const link = jointPaper.getModelById(linkID);
+    if (!link) return;
+    link.attr({
+      ".connection": color
+        ? { stroke: color, "stroke-width": 2.5, "stroke-dasharray": "7 4" }
+        : { stroke: linkPathStrokeColor, "stroke-width": 2, "stroke-dasharray": "none" },
     });
   }
 

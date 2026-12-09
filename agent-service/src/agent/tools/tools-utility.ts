@@ -17,7 +17,14 @@
  * under the License.
  */
 
-import type { IndexedTuple, OperatorExecutionSummary, Tuple, WebOutputMode } from "../../types/execution";
+import type {
+  IndexedTuple,
+  OperatorExecutionSummary,
+  OperatorRunStats,
+  Tuple,
+  WebOutputMode,
+  WorkflowExecutionSummary,
+} from "../../types/execution";
 
 // The single definition of "this operator failed": some fatal error carries
 // message text. Fatal errors can arrive with empty message text, which do
@@ -44,6 +51,38 @@ export function tupleToRecord(tuple: Tuple): Record<string, unknown> {
     record[a.attributeName] = tuple.fields[i];
   });
   return record;
+}
+
+/** The rows an execution returned for one operator, as column -> value records. */
+export function resultRecords(result: WorkflowExecutionSummary, operatorId: string): Record<string, unknown>[] {
+  return result.operators[operatorId]?.resultSummary?.sampleTuples.map(([, t]) => tupleToRecord(t)) ?? [];
+}
+
+/** The engine's errors and the operators' own error messages (a Python operator's crash is only in the latter). */
+export function failureText(result: WorkflowExecutionSummary, maxChars = 800): string {
+  const operatorErrors = Object.entries(result.operators)
+    .map(([id, op]) => [id, getOperatorErrorText(op)])
+    .filter(([, text]) => text)
+    .map(([id, text]) => `${id}: ${text}`);
+  return [...operatorErrors, JSON.stringify(result.errors ?? [])].join("; ").slice(0, maxChars);
+}
+
+/** A logical-plan link from one operator's first output to another's first input. */
+export function logicalLink(from: string, to: string) {
+  return { fromOpId: from, fromPortId: { id: 0, internal: false }, toOpId: to, toPortId: { id: 0, internal: false } };
+}
+
+/** A logical-plan Python table or tuple operator in one worker, on the default environment. */
+export function pythonUdf(operatorID: string, code: string, retainInputColumns: boolean, outputColumns: object[]) {
+  return {
+    operatorID,
+    operatorType: "PythonUDFV2",
+    code,
+    workers: 1,
+    retainInputColumns,
+    defaultEnv: true,
+    outputColumns,
+  };
 }
 
 // Keep visualization payloads in stored results for frontend rendering, but do not
@@ -122,11 +161,11 @@ export function formatOperatorOutput(operatorId: string, opInfo: OperatorExecuti
 
   // Output shape only: the agent executes every operator it adds or modifies, so an
   // upstream operator's own output shape (this operator's input) is normally
-  // already in the DAG context.
+  // already in the DAG context (sample-sized when post-edit runs are sampled).
   const shapeLine = `Output table shape: (${resultSummary.totalTuplesCount}, ${columns})`;
 
   return [
-    formatExecuteOperatorResult(operatorId),
+    formatExecuteOperatorResult(operatorId, opInfo.runStats),
     shapeLine,
     ...getOperatorWarnings(opInfo),
     charLimit === undefined ? tsv : truncateTsv(tsv, charLimit),
@@ -220,8 +259,41 @@ export function formatModifyOperatorResult(
   return summary;
 }
 
-export function formatExecuteOperatorResult(operatorId: string): string {
-  return `Executed operator ${operatorId}`;
+export const formatDuration = (seconds: number) =>
+  seconds < 120 ? `${seconds.toFixed(1)} s` : `${(seconds / 60).toFixed(1)} min`;
+
+/** The first line of an execution result, which is also what the agent's history keeps of it. */
+export function formatExecuteOperatorResult(operatorId: string, stats?: OperatorRunStats): string {
+  const head = `Executed operator ${operatorId}`;
+  if (!stats) return head;
+  const parts: string[] = [];
+  if (stats.sampleRows !== undefined) {
+    parts.push(`on a sample (the first ${stats.sampleRows} rows of each source) on the default computing unit`);
+  } else {
+    parts.push(
+      stats.site
+        ? `on execution site ${stats.site}`
+        : stats.siteFromRequirement
+          ? "on an execution site chosen for its requirement"
+          : "on the default computing unit"
+    );
+  }
+  if (stats.wallSeconds !== undefined) {
+    parts.push(`the run took ${formatDuration(stats.wallSeconds)} end to end, including any machine start-up`);
+  }
+  if (stats.processingTimeMs !== undefined && stats.inputTuples !== undefined) {
+    const workers = stats.numWorkers && stats.numWorkers > 1 ? ` (summed over ${stats.numWorkers} workers)` : "";
+    parts.push(
+      `the operator spent ${formatDuration(stats.processingTimeMs / 1000)} processing its ${stats.inputTuples} input rows${workers}`
+    );
+  }
+  if (stats.reusedOperators?.length) {
+    parts.push(
+      `the stored results of ${stats.reusedOperators.join(", ")} were reused from an earlier run (neither they nor ` +
+        "their upstream changed since), so they were not run again"
+    );
+  }
+  return `${head} ${parts.join("; ")}.`;
 }
 
 export function formatOperatorError(operatorId: string, error: string): string {

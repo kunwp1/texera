@@ -22,8 +22,16 @@ package org.apache.texera.amber.engine.site
 import org.apache.pekko.actor.Address
 import org.apache.texera.common.config.SiteProfile
 import org.scalatest.flatspec.AnyFlatSpec
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails
+import software.amazon.awssdk.services.ec2.model.{
+  Ec2Exception,
+  Instance,
+  InstanceState,
+  InstanceStateName
+}
 
 import java.nio.file.Files
+import java.time.{Duration => JDuration}
 import scala.concurrent.duration._
 
 class SiteUnitSpec extends AnyFlatSpec {
@@ -265,5 +273,66 @@ class SiteUnitSpec extends AnyFlatSpec {
       assert(keys.clientPublicKey.startsWith("ssh-ed25519 "))
     } finally keys.delete()
     assert(!Files.exists(keys.directory))
+  }
+
+  private def ec2Error(code: String): Ec2Exception =
+    Ec2Exception
+      .builder()
+      .awsErrorDetails(AwsErrorDetails.builder().errorCode(code).build())
+      .message(code)
+      .build()
+      .asInstanceOf[Ec2Exception]
+
+  private def instance(state: InstanceStateName, ip: String = null): Instance =
+    Instance
+      .builder()
+      .state(InstanceState.builder().name(state).build())
+      .publicIpAddress(ip)
+      .build()
+
+  /** Polls `answers` in turn as the instance's descriptions, with no pause between polls. */
+  private def poll(answers: (() => Option[Instance])*): String = {
+    val left = answers.iterator
+    Ec2SiteProvider.pollPublicIp(
+      "i-1",
+      () => left.next()(),
+      JDuration.ofMinutes(1),
+      () => ()
+    )
+  }
+
+  "Ec2SiteProvider.pollPublicIp" should "wait out an unknown instance id or a throttled call" in {
+    for (code <- Seq("InvalidInstanceID.NotFound", "RequestLimitExceeded")) {
+      val ip = poll(
+        () => throw ec2Error(code),
+        () => Some(instance(InstanceStateName.PENDING)),
+        () => Some(instance(InstanceStateName.RUNNING, "54.1.2.3"))
+      )
+      assert(ip == "54.1.2.3")
+    }
+  }
+
+  it should "fail on any other EC2 error" in {
+    val e = intercept[Ec2Exception](poll(() => throw ec2Error("UnauthorizedOperation")))
+    assert(e.awsErrorDetails().errorCode() == "UnauthorizedOperation")
+  }
+
+  it should "fail at once when the instance terminates or stops while starting" in {
+    for (state <- Seq(InstanceStateName.TERMINATED, InstanceStateName.STOPPED)) {
+      val e = intercept[IllegalStateException](poll(() => Some(instance(state))))
+      assert(e.getMessage.contains(s"went $state while starting"))
+    }
+  }
+
+  it should "give up at the deadline, naming it" in {
+    val e = intercept[IllegalStateException](
+      Ec2SiteProvider.pollPublicIp("i-1", () => None, JDuration.ZERO, () => ())
+    )
+    assert(e.getMessage.contains("no public address after 0 s"))
+  }
+
+  "Ec2SiteProvider.isNotFound" should "tell NotFound from other errors" in {
+    assert(Ec2SiteProvider.isNotFound(ec2Error("InvalidInstanceID.NotFound")))
+    assert(!Ec2SiteProvider.isNotFound(ec2Error("UnauthorizedOperation")))
   }
 }

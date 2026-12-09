@@ -16,6 +16,7 @@
 # under the License.
 
 from dataclasses import dataclass
+from typing import Optional
 from overrides import overrides
 
 from core.models import Tuple
@@ -33,6 +34,16 @@ class PortStorageWriter(StoppableQueueBlockingRunnable):
     def __init__(self, buffered_item_writer: BufferedItemWriter, queue: IQueue):
         super().__init__(name=self.__class__.__name__, queue=queue)
         self.buffered_item_writer: BufferedItemWriter = buffered_item_writer
+        # set when writing failed; the thread then ends, so the owner must check it
+        self.error: Optional[BaseException] = None
+
+    @overrides
+    def run(self) -> None:
+        try:
+            super().run()
+        except BaseException as e:
+            self.error = e
+            raise
 
     @overrides
     def receive(self, next_entry: QueueElement) -> None:

@@ -120,12 +120,28 @@ export function createListExecutionSitesTool(workflowState: WorkflowState, getCo
   });
 }
 
+/** Why `site` cannot be used (as an error result), or undefined if it is on the menu. */
+export async function checkSiteName(config: ExecutionConfig, site: string): Promise<string | undefined> {
+  try {
+    const menu = await fetchExecutionSiteMenu(executionEndpointFor(config), config.userToken);
+    if (!menu.enabled) return createErrorResult("Execution sites are not enabled on this deployment.");
+    if (!menu.sites.some(s => s.name === site)) {
+      return createErrorResult(
+        `Unknown execution site "${site}". Available: ${menu.sites.map(s => s.name).join(", ")}`
+      );
+    }
+    return undefined;
+  } catch (error: any) {
+    return createErrorResult(error.message || String(error));
+  }
+}
+
 /** Sends an operator to an execution site, or back to the default computing unit. */
 export function createSetOperatorExecutionSiteTool(workflowState: WorkflowState, getConfig: () => ExecutionConfig) {
   return tool({
     description:
       "Run an operator on an execution site (a rented cloud machine) in later executions, or set site to null " +
-      "to run it on the default computing unit again. Its results are the same wherever it runs. Operators " +
+      "to run it on the default computing unit again. Results can differ slightly between machines (a GPU runs different arithmetic). Operators " +
       "assigned to the same site share one machine. Renting starts when an execution that includes the " +
       "operator starts, so each execution pays for the machine's start-up and its running time.",
     inputSchema: z.object({
@@ -137,17 +153,8 @@ export function createSetOperatorExecutionSiteTool(workflowState: WorkflowState,
         return createErrorResult(`Operator ${args.operatorId} not found`);
       }
       if (args.site !== null) {
-        try {
-          const menu = await fetchExecutionSiteMenu(executionEndpointFor(getConfig()), getConfig().userToken);
-          if (!menu.enabled) return createErrorResult("Execution sites are not enabled on this deployment.");
-          if (!menu.sites.some(s => s.name === args.site)) {
-            return createErrorResult(
-              `Unknown execution site "${args.site}". Available: ${menu.sites.map(s => s.name).join(", ")}`
-            );
-          }
-        } catch (error: any) {
-          return createErrorResult(error.message || String(error));
-        }
+        const problem = await checkSiteName(getConfig(), args.site);
+        if (problem) return problem;
       }
       workflowState.setOperatorSite(args.operatorId, args.site);
       return createToolResult(

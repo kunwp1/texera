@@ -61,6 +61,7 @@ import org.apache.texera.amber.operator.keywordSearch.KeywordSearchOpDesc
 import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpDesc
 import org.apache.texera.amber.util.serde.GlobalPortIdentitySerde.SerdeOps
 import org.apache.texera.auth.SessionUser
+import javax.ws.rs.NotFoundException
 import org.apache.texera.common.compiler.model.{LogicalLink, LogicalPlanPojo}
 import org.apache.texera.dao.MockTexeraDB
 import org.apache.texera.dao.jooq.generated.Tables.{OPERATOR_EXECUTIONS, OPERATOR_PORT_EXECUTIONS}
@@ -153,7 +154,6 @@ class SyncExecutionResourceSpec
   private val resource = new SyncExecutionResource()
 
   private val stateToString = PrivateMethod[String](Symbol("stateToString"))
-  private val isTerminalState = PrivateMethod[Boolean](Symbol("isTerminalState"))
   private val isCausedByTimeout = PrivateMethod[Boolean](Symbol("isCausedByTimeout"))
   private val hasConsoleError = PrivateMethod[Boolean](Symbol("hasConsoleError"))
   private val symmetricTruncateCellValue =
@@ -489,7 +489,7 @@ class SyncExecutionResourceSpec
       WorkflowAggregatedState.UNKNOWN,
       KILLED,
       TERMINATED
-    ).filter(state => resource invokePrivate isTerminalState(state))
+    ).filter(org.apache.texera.amber.engine.common.Utils.isTerminalState)
 
     terminal should contain theSameElementsAs List(COMPLETED, FAILED, KILLED, TERMINATED)
   }
@@ -746,11 +746,13 @@ class SyncExecutionResourceSpec
     stateStore.statsStore.updateState(
       _.withOperatorInfo(
         Map(
-          "op-with-stats" -> metrics(
-            COMPLETED,
-            inputs = Seq(0 -> 3L, 1 -> 4L),
-            outputs = Seq(0 -> 5L, 1 -> 6L)
-          ),
+          "op-with-stats" -> {
+            val m =
+              metrics(COMPLETED, inputs = Seq(0 -> 3L, 1 -> 4L), outputs = Seq(0 -> 5L, 1 -> 6L))
+            m.withOperatorStatistics(
+              m.operatorStatistics.withDataProcessingTime(2500000000L).withNumWorkers(3)
+            )
+          },
           "op-no-ports" -> metrics(RUNNING, inputs = Seq.empty, outputs = Seq.empty)
         )
       )
@@ -775,6 +777,9 @@ class SyncExecutionResourceSpec
     withStats.inputTuples shouldBe 7L
     withStats.outputTuples shouldBe 11L
     withStats.inputPortShapes shouldBe Some(List(PortShape(0, 3L), PortShape(1, 4L)))
+    // processing time is reported in ms (the engine counts ns), with the worker count
+    withStats.dataProcessingTimeMs shouldBe 2500L
+    withStats.numWorkers shouldBe 3
 
     // An operator the engine knows but that reported no ports: an empty shape list is reported as
     // absent, so the caller does not render a zero-column table header.
@@ -790,6 +795,8 @@ class SyncExecutionResourceSpec
     neverRan.inputTuples shouldBe 0L
     neverRan.outputTuples shouldBe 0L
     neverRan.inputPortShapes shouldBe None
+    neverRan.dataProcessingTimeMs shouldBe 0L
+    neverRan.numWorkers shouldBe 0
 
     // No result URI is registered for this execution, so every entry reports an absent table
     // rather than an empty one — the caller distinguishes the two.
@@ -1186,6 +1193,7 @@ class SyncExecutionResourceSpec
     val result = resource.executeWorkflowSync(
       testWid.toLong,
       testCuid,
+      detached = false,
       SyncExecutionRequest(
         executionName = "sync-spec-run",
         logicalPlan = LogicalPlanPojo(List(scan), List.empty, List.empty, List.empty),
@@ -1216,5 +1224,98 @@ class SyncExecutionResourceSpec
     result.operators.keySet shouldBe Set("scan-op")
     result.operators("scan-op").state shouldBe "Unknown"
     result.operators("scan-op").error shouldBe None
+  }
+
+  private def sessionUser(uid: Int): SessionUser = {
+    val u = new User
+    u.setUid(uid)
+    u.setEmail(s"user$uid@example.com")
+    new SessionUser(u)
+  }
+
+  private def finishedJob(uid: Int): org.apache.texera.web.service.BackgroundRuns.Job = {
+    val job = org.apache.texera.web.service.BackgroundRuns.start(
+      uid,
+      org.apache.texera.web.service.WorkflowService
+        .detached(WorkflowIdentity(testWid.toLong), testCuid)
+    )((_, _) => SyncExecutionResult(success = true, "Completed", Map.empty, None, None))
+    org.apache.texera.web.service.BackgroundRuns.await(job, 10)
+    job
+  }
+
+  "getBackgroundRun" should "return a finished run's result to the user who started it" in {
+    val job = finishedJob(testUid)
+    val status = resource.getBackgroundRun(job.id, 0, sessionUser(testUid))
+    status.state shouldBe "Completed"
+    status.result.map(_.success) shouldBe Some(true)
+    status.progress shouldBe None
+  }
+
+  it should "not find an unknown run, or another user's" in {
+    val job = finishedJob(testUid)
+    a[NotFoundException] should be thrownBy resource.getBackgroundRun(
+      "no-such-run",
+      0,
+      sessionUser(testUid)
+    )
+    a[NotFoundException] should be thrownBy resource.getBackgroundRun(
+      job.id,
+      0,
+      sessionUser(testUid + 1)
+    )
+  }
+
+  it should "clamp a negative or huge wait instead of failing" in {
+    val job = finishedJob(testUid)
+    resource.getBackgroundRun(job.id, -5, sessionUser(testUid)).state shouldBe "Completed"
+    resource.getBackgroundRun(job.id, Int.MaxValue, sessionUser(testUid)).state shouldBe "Completed"
+  }
+
+  "cancelBackgroundRun" should "mark the run cancelled and refuse another user's run" in {
+    val job = finishedJob(testUid)
+    a[NotFoundException] should be thrownBy resource.cancelBackgroundRun(
+      job.id,
+      sessionUser(testUid + 1)
+    )
+    job.cancelled shouldBe false
+    resource.cancelBackgroundRun(job.id, sessionUser(testUid)).state shouldBe "Completed"
+    job.cancelled shouldBe true
+  }
+
+  "startBackgroundRun" should "answer a refused start with an ended run that says why" in {
+    val release = new java.util.concurrent.CountDownLatch(1)
+    val held = (1 to org.apache.texera.web.service.BackgroundRuns.MaxRunningPerUser).map { _ =>
+      org.apache.texera.web.service.BackgroundRuns.start(
+        testUid,
+        org.apache.texera.web.service.WorkflowService
+          .detached(WorkflowIdentity(testWid.toLong), testCuid)
+      ) { (_, _) =>
+        release.await(); SyncExecutionResult(success = true, "Completed", Map.empty, None, None)
+      }
+    }
+    try {
+      val status = resource.startBackgroundRun(
+        testWid.toLong,
+        testCuid,
+        SyncExecutionRequest(
+          executionName = "refused",
+          logicalPlan = LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty),
+          workflowSettings = None,
+          targetOperatorIds = List.empty,
+          timeoutSeconds = 5,
+          maxOperatorResultCharLimit = 1000,
+          maxOperatorResultCellCharLimit = 100
+        ),
+        sessionUser(testUid)
+      )
+      status.jobId shouldBe ""
+      status.state shouldBe "Error"
+      // refused by the per-user limit, or before that by a missing warehouse pick
+      status.result.flatMap(_.errors).getOrElse(Nil).mkString should
+        (include("already running") or include("warehouse"))
+    } finally {
+      release.countDown()
+      held.foreach(org.apache.texera.web.service.BackgroundRuns.await(_, 10))
+    }
   }
 }

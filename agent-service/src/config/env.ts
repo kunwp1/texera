@@ -33,6 +33,40 @@ const EnvSchema = z.object({
   WORKFLOW_COMPILING_SERVICE_ENDPOINT: z.string().url().default("http://localhost:9090"),
   WORKFLOW_EXECUTION_SERVICE_ENDPOINT: z.string().url().default("http://localhost:8085"),
   EXECUTION_ENDPOINT_TEMPLATE: z.string().optional(),
+  // Experimental: a PARIS-style performance predictor service; the estimate tool exists only when set.
+  PERFORMANCE_PREDICTOR_ENDPOINT: z.string().url().optional(),
+  // Research prototype: Checked Offload (agent/checked-offload) replaces splitOperator; off unless set to "true".
+  CHECKED_OFFLOAD: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform(v => v === "true"),
+  // Experimental: the certify-as-you-build tools (agent/certify); off unless set to "true".
+  CERTIFY_TOOLS: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform(v => v === "true"),
+  // Experimental: the scaleOutOperator tool, which rents EC2 instances; JSON {profile?, region, bucket, ami, subnet,
+  // securityGroup, tags?, assets?, disk_gb?,
+  // instance_types?}. Off unless set.
+  SCALE_OUT_CLOUD: z.preprocess(
+    v => (typeof v === "string" && v ? JSON.parse(v) : undefined),
+    z
+      .object({
+        profile: z.string().optional(),
+        region: z.string(),
+        bucket: z.string(),
+        ami: z.string(),
+        subnet: z.string(),
+        securityGroup: z.string(),
+        tags: z.record(z.string(), z.string()).optional(),
+        // Files pip cannot install (binaries, reference data): {local path the code names: S3 key}; a .tar key is unpacked.
+        assets: z.record(z.string(), z.string()).optional(),
+        disk_gb: z.number().int().positive().optional(),
+        // Instance types the agent may rent; anything else is refused. Defaults to c7i.large only.
+        instance_types: z.array(z.string()).optional(),
+      })
+      .optional()
+  ),
 });
 
 export const env = EnvSchema.parse(process.env);

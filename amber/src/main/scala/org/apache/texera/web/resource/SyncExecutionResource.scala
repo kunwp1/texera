@@ -57,7 +57,7 @@ import org.apache.texera.common.compiler.model.LogicalPlanPojo
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
 import org.apache.texera.amber.engine.common.Utils
 import org.apache.texera.common.compiler.model.LogicalLink
-import org.apache.texera.web.service.WorkflowService
+import org.apache.texera.web.service.{BackgroundRuns, ResultReuse, WorkflowService}
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 
 import java.net.URI
@@ -107,7 +107,24 @@ case class OperatorInfo(
     truncated: Option[Boolean],
     consoleLogs: Option[List[ConsoleMessageInfo]],
     error: Option[String],
-    warnings: Option[List[String]]
+    warnings: Option[List[String]],
+    // time the operator's workers spent processing data, summed over workers; excludes open()
+    dataProcessingTimeMs: Long,
+    numWorkers: Int,
+    // Set when the operator's result was read from an earlier execution instead of computed.
+    reused: Option[Boolean] = None
+)
+
+case class OperatorProgress(state: String, inputRows: Long, outputRows: Long)
+
+case class BackgroundRunStatus(
+    jobId: String,
+    executionId: Option[Long],
+    // "Running" until the run ends, then the finished run's state.
+    state: String,
+    elapsedSeconds: Double,
+    progress: Option[Map[String, OperatorProgress]],
+    result: Option[SyncExecutionResult]
 )
 
 case class SyncExecutionResult(
@@ -117,6 +134,13 @@ case class SyncExecutionResult(
     compilationErrors: Option[Map[String, String]],
     errors: Option[List[String]]
 )
+
+object SyncExecutionResult {
+
+  /** A run that produced nothing, in `state` for `reason`. */
+  def failed(state: String, reason: String): SyncExecutionResult =
+    SyncExecutionResult(success = false, state, Map.empty, None, Some(List(reason)))
+}
 
 sealed trait TerminationReason
 case class TerminalStateReached(state: ExecutionMetadataStore) extends TerminationReason
@@ -131,6 +155,8 @@ class SyncExecutionResource extends LazyLogging {
   // Hard caps applied regardless of request — guard against runaway payloads.
   private val MAX_OPERATOR_RESULT_CHARS = 100000
   private val MAX_OPERATOR_RESULT_CELL_CHARS = 20000
+  // A status call holds its HTTP request at most this long.
+  private val MAX_BACKGROUND_WAIT_SECONDS = 300
 
   @POST
   @Path("/{wid}/{cuid}/run")
@@ -138,21 +164,24 @@ class SyncExecutionResource extends LazyLogging {
   def executeWorkflowSync(
       @PathParam("wid") workflowId: Long,
       @PathParam("cuid") computingUnitId: Int,
+      // true: run beside the workflow's other runs (as a background run does) and wait for it, so
+      // a side run such as a performance fingerprint neither stops nor is stopped by the agent's.
+      @QueryParam("detached") @DefaultValue("false") detached: Boolean,
       request: SyncExecutionRequest,
       @Auth user: SessionUser
   ): SyncExecutionResult = {
-    val timeoutSeconds = request.timeoutSeconds
-
-    val maxOperatorResultCharLimit =
-      Math.min(request.maxOperatorResultCharLimit, MAX_OPERATOR_RESULT_CHARS)
-    val maxOperatorResultCellCharLimit =
-      Math.min(request.maxOperatorResultCellCharLimit, MAX_OPERATOR_RESULT_CELL_CHARS)
-
-    logger.info(
-      s"Starting sync execution for workflow $workflowId with limits: " +
-        s"maxOperatorResultCharLimit=${request.maxOperatorResultCharLimit} (capped to $maxOperatorResultCharLimit), " +
-        s"maxOperatorResultCellCharLimit=${request.maxOperatorResultCellCharLimit} (capped to $maxOperatorResultCellCharLimit)"
-    )
+    if (detached) {
+      return try {
+        val service = WorkflowService.detached(WorkflowIdentity(workflowId), computingUnitId)
+        BackgroundRuns.protect(service) { started =>
+          runAndCollect(service, workflowId, computingUnitId, request, user, started)
+        }
+      } catch {
+        case e: Exception =>
+          logger.error(s"Detached execution error: ${e.getMessage}", e)
+          handleExecutionError(e)
+      }
+    }
 
     try {
       val workflowService = WorkflowService.getOrCreate(
@@ -169,19 +198,180 @@ class SyncExecutionResource extends LazyLogging {
 
       shutdownPreviousExecution(workflowService)
 
-      // "Execute To" semantics: when a single target is given, run only its upstream sub-DAG.
-      val effectiveLogicalPlan =
-        computeSubDAGIfNeeded(request.logicalPlan, request.targetOperatorIds)
+      runAndCollect(
+        workflowService,
+        workflowId,
+        computingUnitId,
+        request,
+        user,
+        _ => ()
+      )
+    } catch {
+      case e: Exception =>
+        logger.error(s"Sync execution error: ${e.getMessage}", e)
+        handleExecutionError(e)
+    }
+  }
 
+  /**
+    * Starts a run that continues while later sync runs of the same workflow come and go: it has its
+    * own WorkflowService, outside the per-workflow one the canvas and sync runs share, so neither
+    * shuts it down nor clears its results while it runs. Returns at once with the job id; poll
+    * GET /execution/background/{jobId}. Its operators' results are registered for reuse like a sync
+    * run's, so a later run that needs an unchanged operator reads them instead of running it again.
+    */
+  @POST
+  @Path("/{wid}/{cuid}/background")
+  @RolesAllowed(Array("REGULAR", "ADMIN"))
+  def startBackgroundRun(
+      @PathParam("wid") workflowId: Long,
+      @PathParam("cuid") computingUnitId: Int,
+      request: SyncExecutionRequest,
+      @Auth user: SessionUser
+  ): BackgroundRunStatus =
+    try status(startDetached(workflowId, computingUnitId, request, user), waitSeconds = 0)
+    catch {
+      // Refused before it started (a bad warehouse pick, too many runs): an ended run with the reason.
+      case e: Exception =>
+        logger.error(s"Background execution refused: ${e.getMessage}", e)
+        BackgroundRunStatus("", None, "Error", 0, None, Some(handleExecutionError(e)))
+    }
+
+  /** Starts the request as a background run on its own detached service. */
+  private def startDetached(
+      workflowId: Long,
+      computingUnitId: Int,
+      request: SyncExecutionRequest,
+      user: SessionUser
+  ): BackgroundRuns.Job = {
+    val uid = user.getUser.getUid
+    // Refuse a bad warehouse pick here, not in a thread the caller never hears from.
+    WorkflowService.resolveLakekeeperWarehouseName(request.warehouseId, uid)
+    val service = WorkflowService.detached(WorkflowIdentity(workflowId), computingUnitId)
+    BackgroundRuns.start(uid, service) { (job, started) =>
+      try runAndCollect(
+        service,
+        workflowId,
+        computingUnitId,
+        request,
+        user,
+        started,
+        stopRequested = () => job.cancelled
+      )
+      catch {
+        case e: Exception =>
+          logger.error(s"Background execution error: ${e.getMessage}", e)
+          handleExecutionError(e)
+      }
+    }
+  }
+
+  @GET
+  @Path("/background/{jobId}")
+  @RolesAllowed(Array("REGULAR", "ADMIN"))
+  def getBackgroundRun(
+      @PathParam("jobId") jobId: String,
+      @QueryParam("waitSeconds") @DefaultValue("0") waitSeconds: Int,
+      @Auth user: SessionUser
+  ): BackgroundRunStatus =
+    status(findJob(jobId, user), Math.max(0, Math.min(waitSeconds, MAX_BACKGROUND_WAIT_SECONDS)))
+
+  @DELETE
+  @Path("/background/{jobId}")
+  @RolesAllowed(Array("REGULAR", "ADMIN"))
+  def cancelBackgroundRun(
+      @PathParam("jobId") jobId: String,
+      @Auth user: SessionUser
+  ): BackgroundRunStatus = {
+    val job = findJob(jobId, user)
+    job.cancelled = true
+    job.service.flatMap(s => Option(s.executionService.getValue)).foreach(killExecution)
+    status(job, waitSeconds = 10)
+  }
+
+  private def findJob(jobId: String, user: SessionUser): BackgroundRuns.Job =
+    BackgroundRuns
+      .get(jobId, user.getUser.getUid)
+      .getOrElse(throw new NotFoundException(s"No background run $jobId"))
+
+  /** The job's state, waiting up to waitSeconds for it to finish; progress per operator while it runs. */
+  private def status(job: BackgroundRuns.Job, waitSeconds: Int): BackgroundRunStatus = {
+    val result = BackgroundRuns.await(job, waitSeconds)
+    val progress =
+      if (result.isDefined) None
+      else {
+        job.service
+          .flatMap(s => Option(s.executionService.getValue))
+          .map(
+            _.executionStateStore.statsStore.getState.operatorInfo.map {
+              case (id, m) =>
+                id -> OperatorProgress(
+                  stateToString(m.operatorState),
+                  m.operatorStatistics.inputMetrics.map(_.tupleMetrics.count).sum,
+                  m.operatorStatistics.outputMetrics.map(_.tupleMetrics.count).sum
+                )
+            }
+          )
+      }
+    BackgroundRunStatus(
+      jobId = job.id,
+      executionId = job.executionId,
+      state = result.map(_.state).getOrElse("Running"),
+      elapsedSeconds =
+        (job.finishedAt.getOrElse(System.currentTimeMillis()) - job.startedAt) / 1000.0,
+      progress = progress,
+      result = result
+    )
+  }
+
+  /**
+    * Runs the request on the given service and waits until its targets are complete, it fails, or the
+    * timeout passes, then collects the targets' results. started is told the execution id as soon as
+    * there is one.
+    */
+  private def runAndCollect(
+      workflowService: WorkflowService,
+      workflowId: Long,
+      computingUnitId: Int,
+      request: SyncExecutionRequest,
+      user: SessionUser,
+      started: ExecutionIdentity => Unit,
+      // Checked once the execution exists: a cancel that came while it was being set up.
+      stopRequested: () => Boolean = () => false
+  ): SyncExecutionResult = {
+    val timeoutSeconds = request.timeoutSeconds
+    val maxOperatorResultCharLimit =
+      Math.min(request.maxOperatorResultCharLimit, MAX_OPERATOR_RESULT_CHARS)
+    val maxOperatorResultCellCharLimit =
+      Math.min(request.maxOperatorResultCellCharLimit, MAX_OPERATOR_RESULT_CELL_CHARS)
+    logger.info(
+      s"Starting sync execution for workflow $workflowId with limits: " +
+        s"maxOperatorResultCharLimit=${request.maxOperatorResultCharLimit} (capped to $maxOperatorResultCharLimit), " +
+        s"maxOperatorResultCellCharLimit=${request.maxOperatorResultCellCharLimit} (capped to $maxOperatorResultCellCharLimit)"
+    )
+    // "Execute To" semantics: when a single target is given, run only its upstream sub-DAG.
+    val requestedPlan = computeSubDAGIfNeeded(request.logicalPlan, request.targetOperatorIds)
+    // Stored results are the requesting user's, in the warehouse the run writes to.
+    val reuseScope =
+      ResultReuse.Scope(workflowId, computingUnitId, user.getUser.getUid, request.warehouseId)
+    // Operators whose result an earlier run of the same upstream already stored are read, not run.
+    val reuse = ResultReuse.rewrite(
+      reuseScope,
+      requestedPlan,
+      request.workflowSettings.getOrElse(
+        WorkflowSettings(dataTransferBatchSize = ApplicationConfig.defaultDataTransferBatchSize)
+      ),
+      request.targetOperatorIds
+    )
+    val effectiveLogicalPlan = reuse.plan
+    // The stored results it reads stay until it ends, whatever an overlapping run evicts.
+    try {
       val executeRequest = WorkflowExecuteRequest(
         executionName = request.executionName,
         engineVersion = "1.0",
         logicalPlan = effectiveLogicalPlan,
         replayFromExecution = None,
-        workflowSettings = request.workflowSettings
-          .getOrElse(
-            WorkflowSettings(dataTransferBatchSize = ApplicationConfig.defaultDataTransferBatchSize)
-          ),
+        workflowSettings = reuse.settings,
         emailNotificationEnabled = false,
         computingUnitId = computingUnitId,
         warehouseId = request.warehouseId
@@ -190,10 +380,12 @@ class SyncExecutionResource extends LazyLogging {
       workflowService.initExecutionService(
         executeRequest,
         Some(user.getUser),
-        new URI(s"sync-execution://$workflowId")
+        new URI(s"sync-execution://$workflowId"),
+        started
       )
 
       val executionService = workflowService.executionService.getValue
+      if (executionService != null && stopRequested()) killExecution(executionService)
       if (executionService == null) {
         return SyncExecutionResult(
           success = false,
@@ -327,7 +519,8 @@ class SyncExecutionResource extends LazyLogging {
       val operatorInfos = collectOperatorInfos(
         executionId,
         executionService,
-        request.targetOperatorIds,
+        // Reused operators too, so the caller learns which results were read rather than computed.
+        (request.targetOperatorIds ++ reuse.reused).distinct,
         maxOperatorResultCharLimit,
         maxOperatorResultCellCharLimit,
         inMemoryConsoleState
@@ -347,19 +540,28 @@ class SyncExecutionResource extends LazyLogging {
       val isSuccess = (finalState.state == COMPLETED || terminatedByTargetResults) &&
         !hasOperatorConsoleError && !terminatedByConsoleError
 
+      if (isSuccess && requestedPlan.opsToReuseResult.nonEmpty) {
+        val finished = executionService.executionStateStore.statsStore.getState.operatorInfo
+        ResultReuse.register(
+          reuseScope,
+          requestedPlan,
+          reuse,
+          executionId,
+          id => finished.get(id).exists(_.operatorState == COMPLETED)
+        )
+      }
+
       SyncExecutionResult(
         success = isSuccess,
         state = stateString,
-        operators = operatorInfos,
+        operators = operatorInfos.map {
+          case (id, info) if reuse.reused(id) => id -> info.copy(reused = Some(true))
+          case other                          => other
+        },
         compilationErrors = None,
         errors = if (fatalErrors.nonEmpty) Some(fatalErrors) else None
       )
-
-    } catch {
-      case e: Exception =>
-        logger.error(s"Sync execution error: ${e.getMessage}", e)
-        handleExecutionError(e)
-    }
+    } finally ResultReuse.finished(reuse)
   }
 
   private def shutdownPreviousExecution(workflowService: WorkflowService): Unit = {
@@ -495,7 +697,10 @@ class SyncExecutionResource extends LazyLogging {
         truncated = truncated,
         consoleLogs = consoleLogs,
         error = errorMsg,
-        warnings = warningMsgs
+        warnings = warningMsgs,
+        dataProcessingTimeMs =
+          stats.map(_.operatorStatistics.dataProcessingTime / 1000000L).getOrElse(0L),
+        numWorkers = stats.map(_.operatorStatistics.numWorkers).getOrElse(0)
       )
     }
 
@@ -919,7 +1124,9 @@ class SyncExecutionResource extends LazyLogging {
     LogicalPlanPojo(
       operators = subDagOperators.toList,
       links = subDagLinks.toList,
-      opsToViewResult = targetOperatorIds.filter(id => visited.contains(id)),
+      // The caller's other views upstream of the target are kept too (results it wants stored).
+      opsToViewResult =
+        (targetOperatorIds ++ logicalPlan.opsToViewResult).distinct.filter(visited.contains),
       opsToReuseResult = logicalPlan.opsToReuseResult.filter(id => visited.contains(id))
     )
   }

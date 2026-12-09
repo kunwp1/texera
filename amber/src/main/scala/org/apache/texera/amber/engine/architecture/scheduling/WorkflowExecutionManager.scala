@@ -126,8 +126,15 @@ class WorkflowExecutionManager(
     * Callers handling a worker-initiated request must not call this directly; they send themselves a
     * `CoordinatorInitiateAdvanceRegionExecutions` (see `PortCompletedHandler`) so the resulting
     * `EndWorker` cannot overtake the reply that request still owes.
+    *
+    * A failure to start a region (its manager deploys workers when built, e.g. onto an execution
+    * site that failed to start) comes back as a failed future, never a throw: the coordinator's
+    * own advance sees only the future, so a throw would leave the execution RUNNING with no error.
     */
-  def advanceRegionExecutions(actorService: PekkoActorService): Future[Unit] = {
+  def advanceRegionExecutions(actorService: PekkoActorService): Future[Unit] =
+    Future(advance(actorService)).flatten
+
+  private def advance(actorService: PekkoActorService): Future[Unit] = {
     val unfinishedRegionManagers =
       regionExecutionManagers.values.filter(!_.isCompleted).toSeq
 
@@ -153,7 +160,7 @@ class WorkflowExecutionManager(
       return Future
         .collect(terminationFutures)
         .unit
-        .flatMap(_ => advanceRegionExecutions(actorService))
+        .flatMap(_ => advance(actorService))
     }
 
     if (regionExecutionManagers.values.exists(!_.isCompleted)) {

@@ -1,0 +1,255 @@
+<!--
+ Licensed to the Apache Software Foundation (ASF) under one
+ or more contributor license agreements.  See the NOTICE file
+ distributed with this work for additional information
+ regarding copyright ownership.  The ASF licenses this file
+ to you under the Apache License, Version 2.0 (the
+ "License"); you may not use this file except in compliance
+ with the License.  You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing,
+ software distributed under the License is distributed on an
+ "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ KIND, either express or implied.  See the License for the
+ specific language governing permissions and limitations
+ under the License.
+-->
+
+@if (current(); as cur) {
+<section
+  class="dock"
+  [class.closed]="!open"
+  aria-label="Offload run">
+  <header class="head">
+    <button
+      type="button"
+      class="toggle"
+      [attr.aria-expanded]="open"
+      (click)="open = !open">
+      <span class="op">{{ operatorName() }}</span>
+      <span class="sub">offload run</span>
+    </button>
+    <div class="meters">
+      <div
+        class="meter"
+        [class.over]="totalSeconds() > deadline()">
+        <span class="mv">{{ clock(totalSeconds()) }}</span>
+        <span class="ml">of {{ clock(deadline()) }}</span>
+        <span class="track"
+          ><span
+            class="fill"
+            [style.width.%]="(100 * totalSeconds()) / deadline() > 100 ? 100 : (100 * totalSeconds()) / deadline()"></span
+        ></span>
+      </div>
+      <div
+        class="meter"
+        [class.over]="totalDollars() > budget()">
+        <span class="mv">${{ totalDollars().toFixed(2) }}</span>
+        <span class="ml">of ${{ budget().toFixed(2) }}</span>
+        <span class="track"
+          ><span
+            class="fill"
+            [style.width.%]="(100 * totalDollars()) / budget() > 100 ? 100 : (100 * totalDollars()) / budget()"></span
+        ></span>
+      </div>
+    </div>
+  </header>
+
+  @if (open) {
+  <div class="body">
+    @if (released(); as rel) {
+    <p class="payoff">
+      Result released to {{ consumerName(rel) }} after {{ minutes(totalSeconds()) }}, for ${{ totalDollars().toFixed(2)
+      }} of rented time. @if (hereAlone(rel); as alone) {On this computer alone it takes about {{ minutes(alone) }}.}
+    </p>
+    }
+
+    <div class="try">
+      <div class="try-head">
+        <span class="n">Try {{ tries().length }}</span>
+        <span class="what">{{ title(cur) }}</span>
+        <span class="who">{{ proposer(cur) }} {{ cur.edit.kind === "cut" ? "split" : cur.edit.kind }}</span>
+      </div>
+
+      @if (answered(cur); as a) {
+      <figure class="told">
+        <figcaption>After try {{ a.n }}, the engine told the agent</figcaption>
+        <blockquote>{{ a.told }}</blockquote>
+      </figure>
+      }
+
+      <div class="stage">
+        <div class="lanes">
+          @for (lane of lanes(cur); track lane.label; let first = $first) {
+          <div
+            class="lane"
+            [attr.data-place]="lane.place"
+            [class.linked]="!!(lane.op || lane.link)"
+            (mouseenter)="point(lane, true)"
+            (mouseleave)="point(lane, false)">
+            <span class="ll"
+              ><span class="ln1">{{ lane.label }}</span><span class="ln2">{{ lane.where }}</span></span
+            >
+            <span class="lt">
+              <span
+                class="dl"
+                [style.left.%]="deadlineX(cur)"
+                >@if (first) {<span>deadline {{ clock(deadline()) }}</span>}</span
+              >
+              @if (cur.status === "running") {
+              <span
+                class="now"
+                [style.left.%]="nowX(cur)"></span>
+              }
+              @for (b of lane.bars; track $index) {
+              <span
+                class="bar"
+                [class]="'bar ' + b.cls"
+                [style.left.%]="b.x"
+                [style.width.%]="b.w"
+                ><span>{{ b.label }}</span></span
+              >
+              }
+            </span>
+            <span class="ln">{{ lane.note }}</span>
+          </div>
+          }
+        </div>
+
+        <div
+          class="gate"
+          [attr.data-gate]="gate(cur)"
+          role="status">
+          <svg
+            viewBox="0 0 64 96"
+            aria-hidden="true">
+            <line
+              class="flow-in"
+              x1="0"
+              y1="48"
+              x2="18"
+              y2="48" />
+            <rect
+              class="post"
+              x="18"
+              y="10"
+              width="5"
+              height="80" />
+            <rect
+              class="post"
+              x="41"
+              y="10"
+              width="5"
+              height="80" />
+            <rect
+              class="plate"
+              x="23"
+              y="26"
+              width="18"
+              height="44" />
+            <line
+              class="flow-out"
+              x1="46"
+              y1="48"
+              x2="64"
+              y2="48" />
+            <line
+              class="flow-drop"
+              x1="32"
+              y1="72"
+              x2="32"
+              y2="94" />
+          </svg>
+          <span class="gw">{{ gateWord(cur) }}</span>
+        </div>
+
+        <div
+          class="sink"
+          [class.lit]="gate(cur) === 'released'">
+          <span class="sn">{{ consumerName(cur) }}</span>
+          @if (gate(cur) === "released" && topResult(cur).length) {
+          <ol class="top">
+            @for (r of topResult(cur); track r.k) {
+            <li>
+              <span>{{ r.k }}</span><span class="num">{{ r.n }}</span>
+            </li>
+            }
+          </ol>
+          } @else {
+          <span class="sw">{{ gate(cur) === "dropped" ? "received nothing" : "waiting for the gate" }}</span>
+          }
+        </div>
+      </div>
+
+      <p
+        class="verdict"
+        [attr.data-gate]="gate(cur)">
+        {{ gateLine(cur) }}
+      </p>
+      @if (gate(cur) === "dropped" && examples(cur).length) {
+      <ul class="ex">
+        @for (x of examples(cur); track x) {
+        <li>{{ x }}</li>
+        }
+      </ul>
+      } @if (gate(cur) === "dropped" && cur.feedback) {
+      <figure class="told">
+        <figcaption>The engine told the agent</figcaption>
+        <blockquote>{{ cur.feedback }}</blockquote>
+      </figure>
+      } @if (cur.status === "waiting-for-user" && cur.question) { @if (measured(cur); as m) {
+      <p class="measured">{{ m }}</p>
+      }
+      <p class="ask">{{ cur.question.text }} Answer in the Checked offload tab of the agent panel.</p>
+      } @if (codeOf(cur).length) {
+      <details class="code">
+        <summary>Show {{ proposer(cur) }} code</summary>
+        @for (c of codeOf(cur); track c.label) {
+        <p class="cl">{{ c.label }}</p>
+        <pre>{{ c.code }}</pre>
+        }
+      </details>
+      }
+    </div>
+
+    @for (e of earlier(); track e.id; let i = $index) {
+    <div
+      class="earlier"
+      [attr.data-gate]="gate(e)">
+      <button
+        type="button"
+        class="eh"
+        [attr.aria-expanded]="expanded.has(e.id)"
+        (click)="toggle(e.id)">
+        <span class="n">Try {{ tries().length - 1 - i }}</span>
+        <span class="what">{{ title(e) }}</span>
+        <span class="ev">{{ gateWord(e) }}</span>
+        <span class="es">{{ gateLine(e) }}</span>
+      </button>
+      @if (expanded.has(e.id)) {
+      <ul class="ex">
+        @for (x of examples(e); track x) {
+        <li>{{ x }}</li>
+        }
+      </ul>
+      @if (e.feedback) {
+      <figure class="told">
+        <figcaption>The engine told the agent</figcaption>
+        <blockquote>{{ e.feedback }}</blockquote>
+      </figure>
+      } }
+    </div>
+    } @if (canRunAsWritten()) {
+    <button
+      type="button"
+      class="as-written"
+      (click)="runAsWritten(cur)">
+      Run the operator as written on this computer
+    </button>
+    }
+  </div>
+  }
+</section>
+}

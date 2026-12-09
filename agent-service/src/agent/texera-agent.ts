@@ -24,7 +24,8 @@ import { WorkflowState } from "./workflow-state";
 import { WorkflowSystemMetadata } from "./util/workflow-system-metadata";
 import { WorkflowResultState } from "./workflow-result-state";
 import { formatOperatorResult } from "./tools/result-formatting";
-import type { AgentSettings, ReActStep, TokenUsage, UserInfo } from "../types/agent";
+import type { AgentSettings, ExecutionPolicy, ReActStep, SpeculationMode, TokenUsage, UserInfo } from "../types/agent";
+import { Speculator, withNextEdits } from "./tools/speculation";
 import {
   AgentState as AgentStateEnum,
   DEFAULT_AGENT_SETTINGS,
@@ -42,8 +43,10 @@ import {
   type ToolContext,
 } from "./tools/workflow-crud-tools";
 import {
+  createEstimateOperatorPerformanceTool,
   createExecuteOperatorTool,
   executeOperatorAndFormat,
+  TOOL_NAME_ESTIMATE_OPERATOR_PERFORMANCE,
   TOOL_NAME_EXECUTE_OPERATOR,
   type ExecutionConfig,
 } from "./tools/workflow-execution-tools";
@@ -58,13 +61,60 @@ import {
 import { assembleContext } from "./util/context-utils";
 import { compileWorkflowAsync, type WorkflowCompilationResponse } from "../api/compile-api";
 import { createLogger } from "../logger";
+import { env } from "../config/env";
 import type { Logger } from "pino";
-import { isErrorResult } from "./tools/tools-utility";
+import { getOperatorErrorText, isErrorResult } from "./tools/tools-utility";
+import { CertifyState } from "./certify/certify-state";
+import { Placer } from "./tools/placement";
+import { TOOL_NAME_AUDIT_INTENT, createAuditIntentTool } from "./tools/intent-audit";
+import { TOOL_NAME_DISTILL_OPERATOR, createDistillOperatorTool } from "./tools/distill-operator";
+import { TOOL_NAME_SCALE_OUT_OPERATOR, createScaleOutOperatorTool } from "./tools/scale-out-operator";
+import { CheckedOffload } from "./checked-offload/admission";
+import {
+  CHECKED_OFFLOAD_PROMPT_SECTION,
+  TOOL_NAME_PROPOSE_OFFLOAD_EDIT,
+  createProposeOffloadEditTool,
+} from "./checked-offload/tool";
+import { SPLIT_PROMPT_SECTION, TOOL_NAME_SPLIT_OPERATOR, createSplitOperatorTool } from "./tools/split-operator";
+import type { OperatorExecutionSummary, OperatorRunStats } from "../types/execution";
+import {
+  BackgroundRuns,
+  createCheckBackgroundRunTool,
+  createRunInBackgroundTool,
+  TOOL_NAME_CHECK_BACKGROUND_RUN,
+  TOOL_NAME_RUN_IN_BACKGROUND,
+} from "./tools/background-run-tools";
+
+// Operator groups whose results are worth storing for reuse: user code and models, the slow steps.
+const REUSE_CANDIDATE_GROUPS = new Set([
+  "User-defined Functions",
+  "Python",
+  "R",
+  "Java",
+  "Hugging Face",
+  "Machine Learning",
+  "Machine Learning General",
+  "Sklearn",
+  "Sklearn Training",
+  "Advanced Sklearn",
+]);
+import {
+  createAcceptAsOriginalTool,
+  createCompareWithOriginalTool,
+  createSetBriefTool,
+  createSetOutputRequirementTool,
+  TOOL_NAME_ACCEPT_AS_ORIGINAL,
+  TOOL_NAME_COMPARE_WITH_ORIGINAL,
+  TOOL_NAME_SET_BRIEF,
+  TOOL_NAME_SET_OUTPUT_REQUIREMENT,
+} from "./certify/certify-tools";
 
 const PERSIST_DEBOUNCE_MS = 500;
 
 export interface TexeraAgentConfig {
   model: LanguageModel;
+  // Builds another model by name, e.g. the intent auditor's (settings.intentAuditModel).
+  createModel?: (modelType: string) => LanguageModel;
   modelType: string;
   agentId: string;
   agentName?: string;
@@ -117,10 +167,22 @@ export class TexeraAgent {
   private stepsById: Map<string, ReActStep> = new Map();
   private stepCounter = 0;
   private workflowResultState: WorkflowResultState;
+  // Brief, original versions, output requirements and comparisons ("certify as you build").
+  private certifyState: CertifyState;
+  private checkedOffload: CheckedOffload;
+  // Chooses where full runs' heaviest operators go; keeps its estimates across turns.
+  private placer: Placer;
+  // Runs started with runInBackground; they outlive the turn that started them.
+  private backgroundRuns: BackgroundRuns;
+  // Starts full runs of the heaviest operator before the agent asks (settings.speculation).
+  private speculator: Speculator;
+  // Each operator's stats from its last run that computed it (not one that read a stored result), for placement.
+  private computedStats = new Map<string, OperatorRunStats>();
 
   private clients: Set<any> = new Set();
 
   private model: LanguageModel;
+  private createModel?: (modelType: string) => LanguageModel;
   private readonly userToken?: string;
   private systemPrompt: string;
   private settings: AgentSettings;
@@ -156,6 +218,7 @@ export class TexeraAgent {
     this.modelType = config.modelType;
     this.createdAt = new Date();
     this.model = config.model;
+    this.createModel = config.createModel;
     this.userToken = config.userToken;
     this.systemPrompt = config.systemPrompt || "";
     this.log = createLogger("TexeraAgent", { agentId: this.agentId });
@@ -163,6 +226,31 @@ export class TexeraAgent {
     this.workflowState = new WorkflowState();
     this.metadataStore = WorkflowSystemMetadata.getInstance();
     this.workflowResultState = new WorkflowResultState(() => this.getAncestorPath());
+    this.certifyState = new CertifyState(this.workflowState, this.metadataStore);
+    this.checkedOffload = new CheckedOffload(this.workflowState, () => this.buildExecutionConfig());
+    this.workflowState.onlyEngineRents = !!env.CHECKED_OFFLOAD;
+    if (env.CHECKED_OFFLOAD)
+      this.workflowState.editGuard = (id, props, change) => this.checkedOffload.guardEdit(id, props, change);
+    const getConfig = () => this.buildExecutionConfig()!;
+    this.placer = new Placer({
+      workflowState: this.workflowState,
+      getConfig,
+      predictorEndpoint: env.PERFORMANCE_PREDICTOR_ENDPOINT,
+      lastRunStats: opId => this.computedStats.get(opId),
+    });
+    this.backgroundRuns = new BackgroundRuns({
+      workflowState: this.workflowState,
+      getConfig,
+      placer: this.placer,
+      onResult: (opId, operatorInfo) => this.recordResult(opId, operatorInfo),
+    });
+    this.speculator = new Speculator({
+      workflowState: this.workflowState,
+      runs: this.backgroundRuns,
+      placer: this.placer,
+      // Only fixed-rules-background full runs wait for a speculative run (runFull); elsewhere one would run twice.
+      mode: () => (this.settings.executionPolicy === "fixed-rules-background" ? this.settings.speculation : "off"),
+    });
 
     const initialStep: ReActStep = {
       id: INITIAL_STEP_ID,
@@ -200,8 +288,25 @@ export class TexeraAgent {
     }
   }
 
+  /** Records an operator's result for the current step, and its stats if the run computed it. */
+  private recordResult(operatorId: string, operatorInfo: OperatorExecutionSummary): void {
+    this.workflowResultState.set(operatorId, this.head, operatorInfo);
+    const stats = operatorInfo.runStats;
+    if (stats?.processingTimeMs && !stats.reused) this.computedStats.set(operatorId, stats);
+  }
+
   private rebuildSystemPrompt(): void {
-    this.systemPrompt = buildSystemPrompt(this.metadataStore, this.settings.allowedOperatorTypes);
+    const prompt = buildSystemPrompt(this.metadataStore, this.settings.allowedOperatorTypes);
+    // The baseline agent (splitOperator turned off in its tool settings) gets no split guidance either.
+    const split = this.delegateConfig && !this.settings.disabledTools.has(TOOL_NAME_SPLIT_OPERATOR);
+    const base = !this.delegateConfig
+      ? prompt
+      : env.CHECKED_OFFLOAD
+        ? `${prompt}\n\n${CHECKED_OFFLOAD_PROMPT_SECTION}`
+        : split
+          ? `${prompt}\n\n${SPLIT_PROMPT_SECTION}`
+          : prompt;
+    this.systemPrompt = this.settings.extraInstructions ? `${base}\n\n${this.settings.extraInstructions}` : base;
     this.settings.systemPrompt = this.systemPrompt;
   }
 
@@ -215,6 +320,21 @@ export class TexeraAgent {
       maxOperatorResultCharLimit: this.settings.maxOperatorResultCharLimit,
       maxOperatorResultCellCharLimit: this.settings.maxOperatorResultCellCharLimit,
       executionTimeoutMs: this.settings.executionTimeoutMs,
+      reuseResults: this.settings.reuseResults,
+      isReuseCandidate: type =>
+        REUSE_CANDIDATE_GROUPS.has(this.metadataStore.getAdditionalMetadata(type)?.operatorGroupName),
+      // The fixed rule: every full run puts its heaviest operator where the predictor says is fastest, either
+      // as a sync run or (fixed-rules-background) on the background lane.
+      runFullInBackground:
+        this.settings.executionPolicy === "fixed-rules-background"
+          ? // A full run reads the results of current speculative runs of its upstream, waiting for them.
+            (operatorId, abortSignal) => this.speculator.runFull(operatorId, abortSignal)
+          : undefined,
+      placeFullRun:
+        this.settings.executionPolicy === "fixed-rules"
+          ? (operatorId, settings) =>
+              this.placer.placeFullRun(operatorId, settings, this.settings.executionTimeoutMs / 1000)
+          : undefined,
     };
   }
 
@@ -244,22 +364,105 @@ export class TexeraAgent {
       [TOOL_NAME_ADD_OPERATOR]: createAddOperatorTool(this.workflowState, operatorSchemas, context),
       [TOOL_NAME_MODIFY_OPERATOR]: createModifyOperatorTool(this.workflowState, context),
     };
+    if (this.settings.askNextEdits) {
+      for (const name of [TOOL_NAME_DELETE_OPERATOR, TOOL_NAME_ADD_OPERATOR, TOOL_NAME_MODIFY_OPERATOR]) {
+        tools[name] = withNextEdits(tools[name], ids => this.speculator.noteNextEdits(ids));
+      }
+    }
 
+    // The certify-as-you-build tools are parked (see agent/certify): only on when the environment asks.
+    const certify = env.CERTIFY_TOOLS && getExecutionConfig;
+    if (certify) {
+      tools[TOOL_NAME_SET_OUTPUT_REQUIREMENT] = createSetOutputRequirementTool(this.certifyState, this.workflowState);
+      tools[TOOL_NAME_ACCEPT_AS_ORIGINAL] = createAcceptAsOriginalTool(this.certifyState, this.workflowState);
+      tools[TOOL_NAME_SET_BRIEF] = createSetBriefTool(this.certifyState, getExecutionConfig);
+      tools[TOOL_NAME_COMPARE_WITH_ORIGINAL] = createCompareWithOriginalTool(
+        this.workflowState,
+        this.metadataStore,
+        this.certifyState,
+        getExecutionConfig
+      );
+    }
+
+    if (getExecutionConfig && this.settings.intentAudit) {
+      tools[TOOL_NAME_AUDIT_INTENT] = createAuditIntentTool({
+        workflowState: this.workflowState,
+        getConfig: getExecutionConfig,
+        auditor: () => {
+          const configured = this.settings.intentAuditModel;
+          if (configured && this.createModel) return { model: this.createModel(configured) };
+          return {
+            model: this.model,
+            note: configured
+              ? `The auditor model ${configured} is not available here, so the agent's own model judged the rows.`
+              : undefined,
+          };
+        },
+      });
+    }
+
+    if (getExecutionConfig && this.settings.distillSite) {
+      tools[TOOL_NAME_DISTILL_OPERATOR] = createDistillOperatorTool({
+        workflowState: this.workflowState,
+        getConfig: getExecutionConfig,
+        auditor: () => ({
+          model:
+            this.settings.intentAuditModel && this.createModel
+              ? this.createModel(this.settings.intentAuditModel)
+              : this.model,
+        }),
+        defaultSite: () => this.settings.distillSite || undefined,
+      });
+    }
+
+    if (getExecutionConfig && env.SCALE_OUT_CLOUD) {
+      tools[TOOL_NAME_SCALE_OUT_OPERATOR] = createScaleOutOperatorTool({
+        workflowState: this.workflowState,
+        getConfig: getExecutionConfig,
+        model: this.model,
+        cloud: env.SCALE_OUT_CLOUD,
+      });
+    }
+
+    if (getExecutionConfig && env.CHECKED_OFFLOAD)
+      tools[TOOL_NAME_PROPOSE_OFFLOAD_EDIT] = createProposeOffloadEditTool(this.checkedOffload);
     if (getExecutionConfig) {
+      if (!env.CHECKED_OFFLOAD)
+        tools[TOOL_NAME_SPLIT_OPERATOR] = createSplitOperatorTool({
+          workflowState: this.workflowState,
+          getConfig: getExecutionConfig,
+          isEnabled: () => !this.settings.disabledTools.has(TOOL_NAME_SPLIT_OPERATOR),
+        });
       tools[TOOL_NAME_LIST_EXECUTION_SITES] = createListExecutionSitesTool(this.workflowState, getExecutionConfig);
-      tools[TOOL_NAME_SET_OPERATOR_EXECUTION_SITE] = createSetOperatorExecutionSiteTool(
+      // With checked offload, the only way onto a rented machine is an edit the engine checks and gates
+      if (!env.CHECKED_OFFLOAD) {
+        tools[TOOL_NAME_SET_OPERATOR_EXECUTION_SITE] = createSetOperatorExecutionSiteTool(
+          this.workflowState,
+          getExecutionConfig
+        );
+        tools[TOOL_NAME_SET_OPERATOR_REQUIREMENTS] = createSetOperatorRequirementsTool(
+          this.workflowState,
+          getExecutionConfig
+        );
+      }
+      if (env.PERFORMANCE_PREDICTOR_ENDPOINT) {
+        tools[TOOL_NAME_ESTIMATE_OPERATOR_PERFORMANCE] = createEstimateOperatorPerformanceTool(
+          this.workflowState,
+          getExecutionConfig,
+          env.PERFORMANCE_PREDICTOR_ENDPOINT
+        );
+      }
+      tools[TOOL_NAME_RUN_IN_BACKGROUND] = createRunInBackgroundTool(
+        this.backgroundRuns,
         this.workflowState,
         getExecutionConfig
       );
-      tools[TOOL_NAME_SET_OPERATOR_REQUIREMENTS] = createSetOperatorRequirementsTool(
-        this.workflowState,
-        getExecutionConfig
-      );
+      tools[TOOL_NAME_CHECK_BACKGROUND_RUN] = createCheckBackgroundRunTool(this.backgroundRuns);
       tools[TOOL_NAME_EXECUTE_OPERATOR] = createExecuteOperatorTool(
         this.workflowState,
         getExecutionConfig,
         (opId, operatorInfo) => {
-          this.workflowResultState.set(opId, this.head, operatorInfo);
+          this.recordResult(opId, operatorInfo);
         }
       );
     }
@@ -301,6 +504,14 @@ export class TexeraAgent {
 
   getWorkflowResultState(): WorkflowResultState {
     return this.workflowResultState;
+  }
+
+  getCertifyState(): CertifyState {
+    return this.certifyState;
+  }
+
+  getCheckedOffload(): CheckedOffload {
+    return this.checkedOffload;
   }
 
   getClients(): Set<any> {
@@ -391,6 +602,15 @@ export class TexeraAgent {
     executionTimeoutMs?: number;
     disabledTools?: Set<string>;
     maxSteps?: number;
+    postEditSampleRows?: number;
+    reuseResults?: boolean;
+    executionPolicy?: ExecutionPolicy;
+    speculation?: SpeculationMode;
+    askNextEdits?: boolean;
+    intentAudit?: boolean;
+    intentAuditModel?: string;
+    distillSite?: string;
+    extraInstructions?: string;
     allowedOperatorTypes?: string[];
   }): void {
     let promptNeedsRebuild = false;
@@ -412,9 +632,38 @@ export class TexeraAgent {
     }
     if (updates.disabledTools !== undefined) {
       this.settings.disabledTools = updates.disabledTools;
+      promptNeedsRebuild = true;
     }
     if (updates.maxSteps !== undefined) {
       this.settings.maxSteps = Math.max(1, Math.trunc(updates.maxSteps));
+    }
+    if (updates.postEditSampleRows !== undefined) {
+      this.settings.postEditSampleRows = Math.max(0, Math.trunc(updates.postEditSampleRows));
+    }
+    if (updates.reuseResults !== undefined) {
+      this.settings.reuseResults = updates.reuseResults;
+    }
+    if (updates.executionPolicy !== undefined) {
+      this.settings.executionPolicy = updates.executionPolicy;
+    }
+    if (updates.speculation !== undefined) {
+      this.settings.speculation = updates.speculation;
+    }
+    if (updates.askNextEdits !== undefined) {
+      this.settings.askNextEdits = updates.askNextEdits;
+    }
+    if (updates.intentAudit !== undefined) {
+      this.settings.intentAudit = updates.intentAudit;
+    }
+    if (updates.intentAuditModel !== undefined) {
+      this.settings.intentAuditModel = updates.intentAuditModel;
+    }
+    if (updates.distillSite !== undefined) {
+      this.settings.distillSite = updates.distillSite;
+    }
+    if (updates.extraInstructions !== undefined && updates.extraInstructions !== this.settings.extraInstructions) {
+      this.settings.extraInstructions = updates.extraInstructions;
+      promptNeedsRebuild = true;
     }
     if (updates.allowedOperatorTypes !== undefined) {
       this.settings.allowedOperatorTypes = updates.allowedOperatorTypes;
@@ -646,7 +895,7 @@ export class TexeraAgent {
           anthropic: { disableParallelToolUse: true },
           mistral: { parallelToolCalls: false },
         },
-        onStepFinish: async ({ text, toolCalls, content, usage }) => {
+        onStepFinish: async ({ text, toolCalls, content, usage, finishReason }) => {
           stepIndex++;
 
           const formattedToolCalls = toolCalls?.map(tc => ({
@@ -691,6 +940,7 @@ export class TexeraAgent {
                   totalTokens: usage.totalTokens,
                 }
               : undefined,
+            finishReason,
             inputMessages: lastPreparedMessages,
             beforeWorkflowContent: beforeStepContent,
             afterWorkflowContent: afterStepContent,
@@ -700,6 +950,8 @@ export class TexeraAgent {
           this.head = agentStepId;
 
           const execConfig = this.buildExecutionConfig();
+          // Operators whose check after this step's edits passed, for speculation.
+          const checkedOk: string[] = [];
           if (execConfig && toolCalls) {
             const EXECUTE_AFTER_TOOLS = new Set([TOOL_NAME_ADD_OPERATOR, TOOL_NAME_MODIFY_OPERATOR]);
 
@@ -714,14 +966,24 @@ export class TexeraAgent {
               try {
                 await executeOperatorAndFormat(this.workflowState, execConfig, operatorId, {
                   abortSignal: this.abortController?.signal,
+                  sampleRows: this.settings.postEditSampleRows || undefined,
                   onResult: (opId, operatorInfo) => {
-                    this.workflowResultState.set(opId, this.head, operatorInfo);
+                    this.recordResult(opId, operatorInfo);
+                    if (opId === operatorId && !getOperatorErrorText(operatorInfo)) {
+                      this.certifyState.recordSampleCheck(opId, operatorInfo);
+                      checkedOk.push(opId);
+                    }
                   },
                 });
               } catch (e: any) {
                 this.log.warn({ operatorId, err: e?.message || e }, "post-step execution failed");
               }
             }
+          }
+
+          if (execConfig) {
+            const speculation = this.speculator.afterStep(checkedOk);
+            if (speculation) agentStep.speculation = speculation;
           }
 
           beforeStepContent = afterStepContent;
@@ -887,6 +1149,7 @@ export class TexeraAgent {
   }
 
   destroy(): void {
+    this.speculator.stopAll();
     if (this.workflowChangeSubscription) {
       this.workflowChangeSubscription.unsubscribe();
       this.workflowChangeSubscription = null;

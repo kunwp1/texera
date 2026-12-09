@@ -38,7 +38,7 @@ import type {
   AgentSettingsApi,
   ReActStep,
 } from "./types/agent";
-import { AgentState, OperatorResultSerializationMode } from "./types/agent";
+import { AgentState, EXECUTION_POLICIES, OperatorResultSerializationMode, SPECULATION_MODES } from "./types/agent";
 import type { WsClientCommand, WsServerEvent } from "./types/ws";
 import { WsServerSnapshotEvent, WsServerStepEvent, WsServerStatusEvent, WsServerErrorEvent } from "./types/ws";
 import type { OperatorExecutionSummary } from "./types/execution";
@@ -66,6 +66,7 @@ async function createAgentInstance(
   // with extra_body to inject reasoning_effort, bypassing LiteLLM's param validation.
   const agent = new TexeraAgent({
     model: openai.chat(modelType),
+    createModel: type => openai.chat(type),
     modelType,
     agentId,
     agentName: customName || "Bob",
@@ -112,6 +113,15 @@ function getAgentInfo(agentId: string, agent: TexeraAgent): AgentInfo {
     executionTimeoutMinutes: Math.round(agentSettings.executionTimeoutMs / 60000),
     disabledTools: Array.from(agentSettings.disabledTools),
     maxSteps: agentSettings.maxSteps,
+    postEditSampleRows: agentSettings.postEditSampleRows,
+    reuseResults: agentSettings.reuseResults,
+    executionPolicy: agentSettings.executionPolicy,
+    speculation: agentSettings.speculation,
+    askNextEdits: agentSettings.askNextEdits,
+    intentAudit: agentSettings.intentAudit,
+    intentAuditModel: agentSettings.intentAuditModel,
+    distillSite: agentSettings.distillSite,
+    extraInstructions: agentSettings.extraInstructions,
     allowedOperatorTypes: agentSettings.allowedOperatorTypes,
   };
 
@@ -222,6 +232,15 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
           executionTimeoutMs: settings.executionTimeoutMinutes ? settings.executionTimeoutMinutes * 60000 : undefined,
           disabledTools: settings.disabledTools ? new Set(settings.disabledTools) : undefined,
           maxSteps: settings.maxSteps,
+          postEditSampleRows: settings.postEditSampleRows,
+          reuseResults: settings.reuseResults,
+          executionPolicy: settings.executionPolicy,
+          speculation: settings.speculation,
+          askNextEdits: settings.askNextEdits,
+          intentAudit: settings.intentAudit,
+          intentAuditModel: settings.intentAuditModel,
+          distillSite: settings.distillSite,
+          extraInstructions: settings.extraInstructions,
           allowedOperatorTypes: settings.allowedOperatorTypes,
         });
       }
@@ -243,6 +262,15 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
             executionTimeoutMinutes: t.Optional(t.Number()),
             disabledTools: t.Optional(t.Array(t.String())),
             maxSteps: t.Optional(t.Integer({ minimum: 1 })),
+            postEditSampleRows: t.Optional(t.Integer({ minimum: 0 })),
+            reuseResults: t.Optional(t.Boolean()),
+            executionPolicy: t.Optional(t.UnionEnum(EXECUTION_POLICIES)),
+            speculation: t.Optional(t.UnionEnum(SPECULATION_MODES)),
+            askNextEdits: t.Optional(t.Boolean()),
+            intentAudit: t.Optional(t.Boolean()),
+            intentAuditModel: t.Optional(t.String()),
+            distillSite: t.Optional(t.String()),
+            extraInstructions: t.Optional(t.String()),
             allowedOperatorTypes: t.Optional(t.Array(t.String())),
           })
         ),
@@ -280,6 +308,106 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
     const agent = getAgent(id);
     return { results: getOperatorResultSummaries(agent) };
   })
+
+  // The brief, each output's requirement and status, and per-operator checks ("certify as you build").
+  .get("/:id/certify-state", ({ params: { id } }) => getAgent(id).getCertifyState().view())
+
+  // The user edits the brief or an output's requirement from the panel.
+  .patch(
+    "/:id/certify-state",
+    ({ params: { id }, body }) => {
+      const certify = getAgent(id).getCertifyState();
+      if (body.brief)
+        certify.brief = { ...certify.brief, ...body.brief, goal: body.brief.goal ?? certify.brief?.goal ?? "" };
+      if (body.requirement) {
+        const { operatorId, kind, tolerance } = body.requirement;
+        certify.setRequirement(
+          operatorId,
+          kind === "default" ? null : kind === "close" ? { kind, tolerance: tolerance ?? 0.01 } : { kind }
+        );
+      }
+      return certify.view();
+    },
+    {
+      body: t.Object({
+        brief: t.Optional(
+          t.Object({
+            goal: t.Optional(t.String()),
+            deadlineMinutes: t.Optional(t.Number()),
+            budgetUsd: t.Optional(t.Number()),
+          })
+        ),
+        requirement: t.Optional(
+          t.Object({
+            operatorId: t.String(),
+            kind: t.Union([t.Literal("exact"), t.Literal("close"), t.Literal("unused"), t.Literal("default")]),
+            tolerance: t.Optional(t.Number()),
+          })
+        ),
+      }),
+    }
+  )
+
+  // Checked Offload (research prototype): the panel's view, the user's own proposals and answers, and the terms.
+  .get("/:id/checked-offload", ({ params: { id } }) => getAgent(id).getCheckedOffload().view())
+  .post("/:id/checked-offload/example", async ({ params: { id } }) => {
+    const { WorkflowSystemMetadata } = await import("./agent/util/workflow-system-metadata");
+    return getAgent(id).getCheckedOffload().loadExample(WorkflowSystemMetadata.getInstance());
+  })
+  .post("/:id/checked-offload/edits/:editId/as-written", ({ params: { id, editId } }) => {
+    const co = getAgent(id).getCheckedOffload();
+    co.runAsWritten(editId).catch(e => console.error("[checked-offload] as-written run failed:", e));
+    return co.get(editId);
+  })
+  .get("/:id/checked-offload/operators", ({ params: { id } }) => ({
+    operators: getAgent(id).getCheckedOffload().operators(),
+  }))
+  .post(
+    "/:id/checked-offload/edits",
+    ({ params: { id }, body }) =>
+      getAgent(id)
+        .getCheckedOffload()
+        .propose(body.operatorId, body.edit as any, body.proposer ?? "user"),
+    {
+      body: t.Object({
+        operatorId: t.String(),
+        edit: t.Any(),
+        proposer: t.Optional(t.Union([t.Literal("user"), t.Literal("agent")])),
+      }),
+    }
+  )
+  .post("/:id/checked-offload/edits/:editId/run", ({ params: { id, editId } }) => {
+    const co = getAgent(id).getCheckedOffload();
+    const rec = co.get(editId);
+    if (!rec) throw new Error(`no edit ${editId}`);
+    // runs in the background; the panel polls the view
+    co.run(editId).catch(e =>
+      co.get(editId)?.ledger.push({ at: 0, what: "The run failed", detail: String(e), tone: "bad" })
+    );
+    return rec;
+  })
+  .post(
+    "/:id/checked-offload/questions/:questionId",
+    ({ params: { id, questionId }, body }) => {
+      const co = getAgent(id).getCheckedOffload();
+      const rec = co.edits.find(e => e.question?.id === questionId);
+      if (!rec) throw new Error(`no question ${questionId}`);
+      co.answer(questionId, body.answer).catch(e =>
+        rec.ledger.push({ at: 0, what: "The run failed", detail: String(e), tone: "bad" })
+      );
+      return rec;
+    },
+    { body: t.Object({ answer: t.String() }) }
+  )
+  .patch(
+    "/:id/checked-offload/terms",
+    ({ params: { id }, body }) => {
+      const co = getAgent(id).getCheckedOffload();
+      co.terms = { ...co.terms, ...(body as any) };
+      return co.view();
+    },
+    { body: t.Any() }
+  )
 
   .post(
     "/:id/steps-by-operators",
@@ -330,6 +458,15 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
       executionTimeoutMinutes: Math.round(agentSettings.executionTimeoutMs / 60000),
       disabledTools: Array.from(agentSettings.disabledTools),
       maxSteps: agentSettings.maxSteps,
+      postEditSampleRows: agentSettings.postEditSampleRows,
+      reuseResults: agentSettings.reuseResults,
+      executionPolicy: agentSettings.executionPolicy,
+      speculation: agentSettings.speculation,
+      askNextEdits: agentSettings.askNextEdits,
+      intentAudit: agentSettings.intentAudit,
+      intentAuditModel: agentSettings.intentAuditModel,
+      distillSite: agentSettings.distillSite,
+      extraInstructions: agentSettings.extraInstructions,
       allowedOperatorTypes: agentSettings.allowedOperatorTypes,
     };
   })
@@ -360,6 +497,15 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
           settings.executionTimeoutMinutes !== undefined ? settings.executionTimeoutMinutes * 60000 : undefined,
         disabledTools: settings.disabledTools ? new Set(settings.disabledTools) : undefined,
         maxSteps: settings.maxSteps,
+        postEditSampleRows: settings.postEditSampleRows,
+        reuseResults: settings.reuseResults,
+        executionPolicy: settings.executionPolicy,
+        speculation: settings.speculation,
+        askNextEdits: settings.askNextEdits,
+        intentAudit: settings.intentAudit,
+        intentAuditModel: settings.intentAuditModel,
+        distillSite: settings.distillSite,
+        extraInstructions: settings.extraInstructions,
         allowedOperatorTypes: settings.allowedOperatorTypes,
       });
 
@@ -372,6 +518,15 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
         executionTimeoutMinutes: Math.round(agentSettings.executionTimeoutMs / 60000),
         disabledTools: Array.from(agentSettings.disabledTools),
         maxSteps: agentSettings.maxSteps,
+        postEditSampleRows: agentSettings.postEditSampleRows,
+        reuseResults: agentSettings.reuseResults,
+        executionPolicy: agentSettings.executionPolicy,
+        speculation: agentSettings.speculation,
+        askNextEdits: agentSettings.askNextEdits,
+        intentAudit: agentSettings.intentAudit,
+        intentAuditModel: agentSettings.intentAuditModel,
+        distillSite: agentSettings.distillSite,
+        extraInstructions: agentSettings.extraInstructions,
         allowedOperatorTypes: agentSettings.allowedOperatorTypes,
       };
     },
@@ -383,6 +538,15 @@ const agentsRouter = new Elysia({ prefix: "/agents" })
         toolTimeoutSeconds: t.Optional(t.Number()),
         executionTimeoutMinutes: t.Optional(t.Number()),
         maxSteps: t.Optional(t.Integer({ minimum: 1 })),
+        postEditSampleRows: t.Optional(t.Integer({ minimum: 0 })),
+        reuseResults: t.Optional(t.Boolean()),
+        executionPolicy: t.Optional(t.UnionEnum(EXECUTION_POLICIES)),
+        speculation: t.Optional(t.UnionEnum(SPECULATION_MODES)),
+        askNextEdits: t.Optional(t.Boolean()),
+        intentAudit: t.Optional(t.Boolean()),
+        intentAuditModel: t.Optional(t.String()),
+        distillSite: t.Optional(t.String()),
+        extraInstructions: t.Optional(t.String()),
         disabledTools: t.Optional(t.Array(t.String())),
         allowedOperatorTypes: t.Optional(t.Array(t.String())),
       }),

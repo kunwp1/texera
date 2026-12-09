@@ -121,6 +121,31 @@ export interface OperatorExecutionSummary {
   readonly resultSummary?: OperatorResultSummary;
   // Absent when the operator produced no console output.
   readonly consoleMessages?: ReadonlyArray<ConsoleMessageSummary>;
+  // How the run that produced this summary went; absent when unknown.
+  readonly runStats?: OperatorRunStats;
+}
+
+// Timing of one operator in one run, as reported to the agent.
+export interface OperatorRunStats {
+  // Whole execution, start to finish, including any execution-site start-up.
+  readonly wallSeconds?: number;
+  readonly inputTuples?: number;
+  // Time the operator's workers spent processing data, summed over workers.
+  readonly processingTimeMs?: number;
+  readonly numWorkers?: number;
+  // The execution site the operator ran on; absent for the default computing unit or a site the engine
+  // chose for the operator's requirement (siteFromRequirement).
+  readonly site?: string;
+  readonly siteFromRequirement?: boolean;
+  // Set when the run read only the first rows of each source.
+  readonly sampleRows?: number;
+  // For such a run: rows the sources hold in all, and rows the sample let through.
+  readonly sourceRows?: number;
+  readonly sampledSourceRows?: number;
+  // Set when this operator's result was read from an earlier run instead of computed.
+  readonly reused?: boolean;
+  // Operators of the run whose stored results were read instead of computed.
+  readonly reusedOperators?: string[];
 }
 
 // The result of one workflow execution.

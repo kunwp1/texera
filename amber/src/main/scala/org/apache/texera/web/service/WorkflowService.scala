@@ -128,6 +128,14 @@ object WorkflowService {
     workflowId.toString
   }
 
+  /**
+    * A service for one background run: not in the per-workflow mapping, so the canvas and sync runs
+    * neither find it nor shut it down. Its executions are protected from other runs' clean-up while
+    * they run (BackgroundRuns).
+    */
+  def detached(workflowId: WorkflowIdentity, computingUnitId: Int): WorkflowService =
+    new WorkflowService(workflowId, computingUnitId, cleanUpDeadlineInSeconds, detachedRun = true)
+
   def getOrCreate(
       workflowId: WorkflowIdentity,
       computingUnitId: Int,
@@ -149,7 +157,9 @@ object WorkflowService {
 class WorkflowService(
     val workflowId: WorkflowIdentity,
     val computingUnitId: Int,
-    cleanUpTimeout: Int
+    cleanUpTimeout: Int,
+    // A background run's service (WorkflowService.detached): it clears only its own executions.
+    detachedRun: Boolean = false
 ) extends SubscriptionManager
     with LazyLogging {
 
@@ -163,20 +173,31 @@ class WorkflowService(
     s"workflowId=$workflowId",
     cleanUpTimeout,
     () => {
-      // clear the storage resources associated with the latest execution
-      WorkflowExecutionService
-        .getLatestExecutionId(workflowId, computingUnitId)
-        .foreach(eid => {
-          clearExecutionResources(eid)
-        })
-      WorkflowService.workflowServiceMapping.remove(mkWorkflowStateId(workflowId))
-      if (executionService.getValue != null) {
-        // shutdown client
-        executionService.getValue.client.shutdown()
-      }
+      previousExecution.foreach(clearExecutionResources)
+      // Only this service: a detached one is not in the mapping.
+      WorkflowService.workflowServiceMapping.remove(mkWorkflowStateId(workflowId), this)
+      shutdownClient()
       unsubscribeAll()
     }
   )
+
+  /**
+    * The execution whose results this service would clear: its own last one, or for a workflow's
+    * shared service that has not run yet, the workflow's latest (left from before it existed). A
+    * detached service never looks beyond its own.
+    */
+  private def previousExecution: Option[ExecutionIdentity] =
+    Option(executionService.getValue)
+      .map(_.workflowContext.executionId)
+      .orElse(
+        if (detachedRun) None
+        else WorkflowExecutionService.getLatestExecutionId(workflowId, computingUnitId)
+      )
+
+  /** Stops the current execution's client, if there is one. */
+  def shutdownClient(): Unit =
+    try Option(executionService.getValue).flatMap(es => Option(es.client)).foreach(_.shutdown())
+    catch { case e: Exception => logger.warn(s"Error shutting down the execution client", e) }
 
   def connect(onNext: TexeraWebSocketEvent => Unit): Disposable = {
     lifeCycleManager.increaseUserCount()
@@ -218,7 +239,9 @@ class WorkflowService(
   def initExecutionService(
       req: WorkflowExecuteRequest,
       userOpt: Option[User],
-      sessionUri: URI
+      sessionUri: URI,
+      // Told the new execution's id as soon as it exists, before the run starts.
+      onExecutionId: ExecutionIdentity => Unit = _ => ()
   ): Unit = {
     val span = TexeraTracer.tracer
       .spanBuilder("WorkflowService.initExecutionService")
@@ -248,11 +271,9 @@ class WorkflowService(
       var coordinatorConf = CoordinatorConfig.default
 
       // clean up results from previous run
-      val previousExecutionId =
-        WorkflowExecutionService.getLatestExecutionId(workflowId, req.computingUnitId)
-      previousExecutionId.foreach(eid => {
-        clearExecutionResources(eid)
-      }) // TODO: change this behavior after enabling cache.
+      previousExecution.foreach(
+        clearExecutionResources
+      ) // TODO: change this behavior after enabling cache.
 
       workflowContext.executionId = ExecutionsMetadataPersistService.insertNewExecution(
         workflowContext.workflowId,
@@ -262,6 +283,7 @@ class WorkflowService(
         req.computingUnitId,
         req.warehouseId
       )
+      onExecutionId(workflowContext.executionId)
       span.setAttribute(SpanAttrs.ExecutionId, Long.box(workflowContext.executionId.id))
       // A run has started: record the start counter and stamp its start time.
       org.apache.texera.web.observability.WorkflowMetricsRecorder
@@ -408,6 +430,8 @@ class WorkflowService(
     * @param eid The execution identity to clean up resources for
     */
   private def clearExecutionResources(eid: ExecutionIdentity): Unit = {
+    // Another service's background run, still going, that this one would see as the latest.
+    if (BackgroundRuns.isRunning(eid)) return
     // Retrieve URIs for all resources associated with this execution
     val resultUris = ExecutionResultUris.getResultUrisByExecutionId(eid)
     val consoleMessagesUris = WorkflowExecutionsResource.getConsoleMessagesUriByExecutionId(eid)
@@ -420,6 +444,8 @@ class WorkflowService(
     (resultUris ++ consoleMessagesUris).foreach { uri =>
       if (WarehouseReadGuard.skipWhileDisabled(uri)) {
         logger.info(s"skipping cleanup of $uri: per-user warehouses are disabled")
+      } else if (ResultReuse.isKept(uri)) {
+        logger.info(s"keeping $uri: a later execution may reuse it")
       } else WorkflowExecutionsResource.clearDocument(uri)
     }
 

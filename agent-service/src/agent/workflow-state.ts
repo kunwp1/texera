@@ -44,6 +44,14 @@ const DEFAULT_WORKFLOW_SETTINGS: WorkflowSettings = {
  * format and to the `LogicalPlan` shape used for compilation and execution.
  */
 export class WorkflowState {
+  /** Operators a split generated (passes, merge, check): the engine owns them, so agents cannot edit or delete them. */
+  readonly engineOwned: Set<string> = new Set();
+  /** Set by splitOperator: refuses (with the reason) an agent edit that could change the result the user consumes. */
+  editGuard?: (
+    operatorId: string,
+    properties: Record<string, any>,
+    change?: "modify" | "relink" | "delete"
+  ) => string | undefined;
   private operators: Map<string, OperatorPredicate> = new Map();
   private links: Map<string, OperatorLink> = new Map();
   private operatorPositions: Map<string, Point> = new Map();
@@ -110,8 +118,21 @@ export class WorkflowState {
     return Array.from(this.operators.values());
   }
 
+  /**
+   * When set, only operators the engine placed (engineOwned) may run on a rented machine: any other site or
+   * requirement is left out of the settings an execution sees, so nothing reaches a rented machine without the check.
+   */
+  onlyEngineRents = false;
+
   getSettings(): WorkflowSettings {
-    return { ...this.settings };
+    if (!this.onlyEngineRents) return { ...this.settings };
+    const owned = <T>(m: Readonly<Record<string, T>> | undefined) =>
+      m ? Object.fromEntries(Object.entries(m).filter(([id]) => this.engineOwned.has(id))) : m;
+    return {
+      ...this.settings,
+      operatorSites: owned(this.settings.operatorSites),
+      operatorRequirements: owned(this.settings.operatorRequirements),
+    };
   }
 
   /** The execution site the operator runs on, or undefined for the default computing unit. */
@@ -128,9 +149,7 @@ export class WorkflowState {
   }
 
   setOperatorSite(operatorId: string, site: string | null): void {
-    const { [operatorId]: _previous, ...others } = this.settings.operatorSites ?? {};
-    const operatorSites = site === null ? others : { ...others, [operatorId]: site };
-    this.settings = { ...this.settings, operatorSites };
+    this.settings = withOperatorSite(this.settings, operatorId, site);
   }
 
   getAllEnabledOperators(): OperatorPredicate[] {
@@ -367,4 +386,14 @@ export class WorkflowState {
 
     this.reset();
   }
+}
+
+/** Settings with the operator on `site`, or, for null, on the default computing unit. */
+export function withOperatorSite(
+  settings: WorkflowSettings,
+  operatorId: string,
+  site: string | null
+): WorkflowSettings {
+  const { [operatorId]: _previous, ...others } = settings.operatorSites ?? {};
+  return { ...settings, operatorSites: site === null ? others : { ...others, [operatorId]: site } };
 }

@@ -56,10 +56,34 @@ export interface ReActStep {
     isError?: boolean;
   }>;
   usage?: TokenUsage;
+  // Why the model ended this step ("stop", "tool-calls", "content-filter", ...), as the AI SDK reports it.
+  finishReason?: string;
   inputMessages?: any[];
   messageSource?: "chat" | "feedback";
   beforeWorkflowContent?: WorkflowContent;
   afterWorkflowContent?: WorkflowContent;
+  // The full run started after this step before the agent asked for it (see Speculator).
+  speculation?: SpeculationRecord;
+}
+
+/** One full run started before the agent asked for it, kept for the session's record. */
+export interface SpeculationRecord {
+  runId: string;
+  operatorId: string;
+  projectedSeconds: number;
+  // The agent's stated next edits when the run started.
+  nextEdits?: string[];
+  startedAt: number;
+  // Set when a full run the agent asked for waited for it (see reused).
+  usedAt?: number;
+  // Set when an edit made it stale and it was stopped; cancelFailed when the engine refused to stop it.
+  cancelledAt?: number;
+  cancelFailed?: boolean;
+  // When the run ended, and whether it ended with an error or stopped.
+  endedAt?: number;
+  failed?: boolean;
+  // Whether the full run that waited for it read the operator's stored result instead of computing it again.
+  reused?: boolean;
 }
 
 export enum OperatorResultSerializationMode {
@@ -75,8 +99,40 @@ export interface AgentSettings {
   toolTimeoutMs: number;
   executionTimeoutMs: number;
   maxSteps: number;
+  // Rows of each source the check run after an add or modify reads, on the default computing unit;
+  // 0 runs the check in full, wherever the operators are placed.
+  postEditSampleRows: number;
+  // Let executions read an operator's stored result from an earlier run of the same operator and
+  // upstream instead of running them again.
+  reuseResults: boolean;
+  // Who decides where full runs go: the agent with its tools, or the fixed rule that puts every full run's
+  // heaviest operator on the site the performance predictor says is fastest. "fixed-rules-background" is that
+  // rule with every full run on the background lane (no sync time limit), the agent waiting for it; with
+  // postEditSampleRows 0 that includes the check after every edit.
+  executionPolicy: ExecutionPolicy;
+  // Whether full runs of the heaviest operator start before the agent asks: never ("off"), whenever its current
+  // version passed its sample check ("eager"), or only when the agent's stated next edits leave it and its
+  // upstream alone ("lookahead"). Only with executionPolicy "fixed-rules-background", whose full runs wait for a
+  // speculative run instead of starting a second one.
+  speculation: SpeculationMode;
+  // Whether the edit tools ask for the agent's next edits (nextEdits), the lookahead that "lookahead" reads.
+  askNextEdits: boolean;
+  // Whether the agent has auditIntent, which checks a per-row decision against the user's intent, and the model
+  // that judges the rows (the agent's own model when empty).
+  intentAudit: boolean;
+  intentAuditModel: string;
+  // Offer distillOperator, with its student placed on this execution site (empty: off).
+  distillSite: string;
+  // Appended to the system prompt.
+  extraInstructions: string;
   allowedOperatorTypes: string[];
 }
+
+export const EXECUTION_POLICIES = ["agent", "fixed-rules", "fixed-rules-background"] as const;
+export type ExecutionPolicy = (typeof EXECUTION_POLICIES)[number];
+
+export const SPECULATION_MODES = ["off", "eager", "lookahead"] as const;
+export type SpeculationMode = (typeof SPECULATION_MODES)[number];
 
 export const DEFAULT_AGENT_SETTINGS: Omit<AgentSettings, "systemPrompt"> = {
   disabledTools: new Set(),
@@ -86,6 +142,15 @@ export const DEFAULT_AGENT_SETTINGS: Omit<AgentSettings, "systemPrompt"> = {
   toolTimeoutMs: 240000,
   executionTimeoutMs: 240000,
   maxSteps: 100,
+  postEditSampleRows: 40,
+  reuseResults: true,
+  executionPolicy: "agent",
+  speculation: "off",
+  askNextEdits: false,
+  intentAudit: false,
+  intentAuditModel: "",
+  distillSite: "",
+  extraInstructions: "",
   allowedOperatorTypes: [
     "CSVFileScan",
     "Filter",
@@ -136,6 +201,15 @@ export interface AgentSettingsApi {
   executionTimeoutMinutes?: number;
   disabledTools?: string[];
   maxSteps?: number;
+  postEditSampleRows?: number;
+  reuseResults?: boolean;
+  executionPolicy?: ExecutionPolicy;
+  speculation?: SpeculationMode;
+  askNextEdits?: boolean;
+  intentAudit?: boolean;
+  intentAuditModel?: string;
+  distillSite?: string;
+  extraInstructions?: string;
   allowedOperatorTypes?: string[];
 }
 
@@ -165,5 +239,14 @@ export interface UpdateAgentSettingsRequest {
   executionTimeoutMinutes?: number;
   disabledTools?: string[];
   maxSteps?: number;
+  postEditSampleRows?: number;
+  reuseResults?: boolean;
+  executionPolicy?: ExecutionPolicy;
+  speculation?: SpeculationMode;
+  askNextEdits?: boolean;
+  intentAudit?: boolean;
+  intentAuditModel?: string;
+  distillSite?: string;
+  extraInstructions?: string;
   allowedOperatorTypes?: string[];
 }

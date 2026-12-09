@@ -169,3 +169,50 @@
   background: #f0f0f0;
   border-radius: 4px;
 }
+
+// Chat / Checked offload switch inside each agent tab (prototype)
+.agent-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+
+  > texera-agent-chat,
+  > texera-checked-offload-panel {
+    display: block;
+    flex: 1;
+    min-height: 0;
+  }
+
+  > texera-agent-chat[hidden] {
+    display: none;
+  }
+}
+
+.agent-view-toggle {
+  display: flex;
+  gap: 2px;
+  padding: 4px 12px;
+  border-bottom: 1px solid #f0f0f0;
+
+  button {
+    appearance: none;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: none;
+    padding: 2px 8px;
+    font: inherit;
+    font-size: 12px;
+    color: rgba(0, 0, 0, 0.55);
+    cursor: pointer;
+
+    &.is-selected {
+      color: rgba(0, 0, 0, 0.88);
+      border-bottom-color: currentColor;
+    }
+
+    &:focus-visible {
+      outline: 2px solid #2d5bd0;
+      outline-offset: 1px;
+    }
+  }
+}

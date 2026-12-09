@@ -18,7 +18,14 @@
  */
 
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { executeOperatorAndFormat, createExecuteOperatorTool, type ExecutionConfig } from "./workflow-execution-tools";
+import {
+  executeOperatorAndFormat,
+  limitSources,
+  createEstimateOperatorPerformanceTool,
+  createExecuteOperatorTool,
+  type ExecutionConfig,
+  siteLossNote,
+} from "./workflow-execution-tools";
 import { WorkflowState } from "../workflow-state";
 import { WorkflowSystemMetadata } from "../util/workflow-system-metadata";
 import {
@@ -99,6 +106,10 @@ function makeFatal(message: string): WorkflowFatalError {
 
 // --- fetch / metadata stubbing -------------------------------------------
 
+// The timing that follows "Executed operator X" varies with the clock; these tests check the rest.
+const stripRunLine = (out: string) =>
+  out.replace(/ on the default computing unit; the run took [\d.]+ s end to end, including any machine start-up\./, "");
+
 let fetchSpy: ReturnType<typeof spyOn>;
 let validateSpy: ReturnType<typeof spyOn>;
 
@@ -168,7 +179,7 @@ function jsonResponse(summary: WorkflowExecutionSummary): Response {
 }
 
 // Invoke the AI-SDK tool's execute without constructing full ToolCallOptions.
-function runTool(executeTool: ReturnType<typeof createExecuteOperatorTool>, operatorId: string): Promise<string> {
+function runTool(executeTool: { execute?: unknown }, operatorId: string): Promise<string> {
   return (executeTool.execute as (a: { operatorId: string }, o: object) => Promise<string>)({ operatorId }, {});
 }
 
@@ -346,7 +357,7 @@ describe("executeOperatorAndFormat - successful runs", () => {
 
     const out = await executeOperatorAndFormat(state, makeConfig(), "op1");
 
-    expect(out.split("\n")).toEqual([
+    expect(stripRunLine(out).split("\n")).toEqual([
       "Executed operator op1",
       "Output table shape: (4, 2)", // __row_index__ is internal and not counted as a column
       "\ta\tb",
@@ -387,7 +398,7 @@ describe("executeOperatorAndFormat - successful runs", () => {
 
     const out = await executeOperatorAndFormat(state, makeConfig(), "dst");
 
-    expect(out).toBe("Executed operator dst\nOutput table shape: (4, 1)\n\tx\n0\t1");
+    expect(stripRunLine(out)).toBe("Executed operator dst\nOutput table shape: (4, 1)\n\tx\n0\t1");
     expect(out).not.toContain("Input operator");
   });
 
@@ -417,7 +428,7 @@ describe("executeOperatorAndFormat - successful runs", () => {
 
     const out = await executeOperatorAndFormat(state, makeConfig(), "op1");
 
-    expect(out.split("\n").slice(0, 3)).toEqual([
+    expect(stripRunLine(out).split("\n").slice(0, 3)).toEqual([
       "Executed operator op1",
       "Output table shape: (3, 1)",
       "WARNING: result truncated",
@@ -455,7 +466,7 @@ describe("executeOperatorAndFormat - successful runs", () => {
     setFetchResolving(jsonResponse(summary));
 
     const out = await executeOperatorAndFormat(state, makeConfig(), target);
-    expect(out).toBe(`Executed operator ${target}\nOutput table shape: (0, 0)`);
+    expect(stripRunLine(out)).toBe(`Executed operator ${target}\nOutput table shape: (0, 0)`);
   });
 
   test("truncates output that exceeds the character budget, keeping the header plus head and tail rows", async () => {
@@ -480,7 +491,7 @@ describe("executeOperatorAndFormat - successful runs", () => {
     const out = await executeOperatorAndFormat(state, makeConfig({ maxOperatorResultCharLimit: 40 }), target);
 
     // A 40-char budget minus the header leaves room for one head row and one tail row.
-    expect(out.split("\n")).toEqual([
+    expect(stripRunLine(out).split("\n")).toEqual([
       `Executed operator ${target}`,
       "Output table shape: (12, 1)",
       "\tcol",
@@ -724,6 +735,49 @@ describe("executeOperatorAndFormat - request construction", () => {
     );
   });
 
+  test("with reuse on, every operator may be reused and user-code operators' results are kept", async () => {
+    const src = makeOperator("src", { operatorType: "CSVFileScan" });
+    const udf = makeOperator("udf", { operatorType: "PythonUDFV2" });
+    const dst = makeOperator("dst", { operatorType: "Aggregate" });
+    const state = makeState(src, udf, dst);
+    state.addLink(makeLink("src", "output-0", "udf", "input-0"));
+    state.addLink(makeLink("udf", "output-0", "dst", "input-0"));
+    setFetchResolving(legacyJsonResponse({ success: true, state: "Completed", operators: {} }));
+
+    await executeOperatorAndFormat(
+      state,
+      makeConfig({ reuseResults: true, isReuseCandidate: type => type === "PythonUDFV2" }),
+      "dst"
+    );
+
+    const body = requestBody();
+    expect(new Set(body.logicalPlan.opsToReuseResult)).toEqual(new Set(["src", "udf", "dst"]));
+    expect(body.logicalPlan.opsToViewResult).toEqual(["dst", "udf"]);
+    expect(body.targetOperatorIds).toEqual(["dst"]);
+
+    fetchSpy.mockClear();
+    setFetchResolving(legacyJsonResponse({ success: true, state: "Completed", operators: {} }));
+    await executeOperatorAndFormat(state, makeConfig(), "dst");
+    expect(requestBody().logicalPlan.opsToReuseResult).toEqual([]);
+    expect(requestBody().logicalPlan.opsToViewResult).toEqual(["dst"]);
+  });
+
+  test("tells the agent which operators' stored results were reused", async () => {
+    const state = makeState(makeOperator("dst"));
+    setFetchResolving(
+      legacyJsonResponse({
+        success: true,
+        state: "Completed",
+        operators: {
+          dst: { state: "Completed", outputTuples: 1, resultMode: "table", result: [{ x: 1 }], totalRowCount: 1 },
+          udf: { state: "Completed", outputTuples: 1, resultMode: "table", result: [], reused: true },
+        },
+      })
+    );
+    const out = await executeOperatorAndFormat(state, makeConfig({ reuseResults: true }), "dst");
+    expect(out.split("\n")[0]).toContain("the stored results of udf were reused from an earlier run");
+  });
+
   test("the execute request carries the picked warehouse, and omits it when none is picked", async () => {
     // The last hop of the chain: the id has travelled request -> agent ->
     // delegate config -> here, and the backend refuses a run without it while
@@ -871,5 +925,187 @@ describe("createExecuteOperatorTool", () => {
     expect(String(fetchSpy.mock.calls[1][0])).toContain("/api/execution/43/2/run");
     expect(onResult).toHaveBeenCalledTimes(2);
     expect(onResult).toHaveBeenCalledWith(target, expect.anything());
+  });
+});
+
+describe("createEstimateOperatorPerformanceTool", () => {
+  const predictor = "http://predictor.test";
+
+  test("rejects an unknown operator without calling the predictor", async () => {
+    const { state } = makeLinearState();
+    const out = await runTool(
+      createEstimateOperatorPerformanceTool(state, () => makeConfig(), predictor),
+      "nope"
+    );
+    expect(out).toContain("Operator nope not found");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  test("sends the operator's sub-plan and execution context, and returns the predictor's text", async () => {
+    const { state, source, target } = makeLinearState();
+    setFetchResolving(new Response("Estimated time and cost ...", { status: 200 }));
+
+    const out = await runTool(
+      createEstimateOperatorPerformanceTool(state, () => makeConfig({ workflowId: 7, computingUnitId: 3 }), predictor),
+      target
+    );
+
+    expect(out).toBe("Estimated time and cost ...");
+    expect(String(fetchSpy.mock.calls[0][0])).toBe(`${predictor}/estimate`);
+    const body = requestBody();
+    expect(body.operatorId).toBe(target);
+    // detached: the predictor's sample runs neither stop nor are stopped by the agent's own runs
+    expect(body.runUrl).toEndWith("/api/execution/7/3/run?detached=true");
+    expect((fetchSpy.mock.calls[0][1] as RequestInit).headers).toMatchObject({ Authorization: "Bearer tok" });
+    expect(body.logicalPlan.operators.map((op: { operatorID: string }) => op.operatorID).sort()).toEqual(
+      [source, target].sort()
+    );
+  });
+
+  test("reports a predictor error, and releases the workflow lock for the next execution", async () => {
+    const { state, target } = makeLinearState();
+    setFetchResolving(new Response("boom", { status: 500 }));
+    const tool = createEstimateOperatorPerformanceTool(state, () => makeConfig(), predictor);
+    expect(await runTool(tool, target)).toContain("Estimate failed: boom");
+
+    setFetchRejecting(new Error("connection refused"));
+    expect(await runTool(tool, target)).toContain("Estimate failed: connection refused");
+
+    // A held lock would make this hang until the test times out.
+    setFetchResolving(new Response("ok", { status: 200 }));
+    expect(await runTool(tool, target)).toBe("ok");
+  });
+});
+
+describe("run timing and sampled runs", () => {
+  const completed = (target: string): WorkflowExecutionSummary => ({
+    state: WorkflowExecutionState.COMPLETED,
+    operators: {
+      [target]: {
+        state: OperatorState.COMPLETED,
+        errorMessages: [],
+        resultSummary: {
+          resultMode: { type: "PaginationMode" },
+          sampleTuples: [[0, recordToTuple({ x: "1" })]],
+          totalTuplesCount: 1,
+        },
+      },
+    },
+    errors: [],
+  });
+
+  test("limitSources puts a Limit after every source and leaves the other links alone", () => {
+    const link = (from: string, to: string, port = 0) => ({
+      fromOpId: from,
+      fromPortId: { id: 0, internal: false },
+      toOpId: to,
+      toPortId: { id: port, internal: false },
+    });
+    const plan = {
+      operators: [
+        { operatorID: "a", operatorType: "CSVFileScan" },
+        { operatorID: "b", operatorType: "CSVFileScan" },
+        { operatorID: "j", operatorType: "HashJoin" },
+        { operatorID: "m", operatorType: "PythonUDFV2" },
+        { operatorID: "t", operatorType: "PythonUDFV2" },
+      ],
+      links: [link("a", "j", 0), link("b", "j", 1), link("j", "m"), link("m", "t")],
+      opsToViewResult: ["t"],
+    };
+    const limited = limitSources(plan, 5);
+    const limits = limited.operators.filter(o => o.operatorType === "Limit");
+    expect(limits.map(o => o.limit)).toEqual([5, 5]);
+    expect(new Set(limits.map(o => o.operatorID)).size).toBe(2);
+    // each join input is now fed by its own Limit, which reads the source
+    for (const [source, port] of [
+      ["a", 0],
+      ["b", 1],
+    ] as const) {
+      const into = limited.links.find(l => l.toOpId === "j" && l.toPortId.id === port)!;
+      expect(into.fromOpId).toMatch(/^Limit-operator-sample-/);
+      expect(limited.links.some(l => l.fromOpId === source && l.toOpId === into.fromOpId)).toBe(true);
+    }
+    // links between non-sources, including into an upstream model operator, are untouched
+    expect(limited.links).toContainEqual(link("j", "m"));
+    expect(limited.links).toContainEqual(link("m", "t"));
+    expect(limited.opsToViewResult).toEqual(["t"]);
+    expect(plan.links).toHaveLength(4); // the input plan is not mutated
+  });
+
+  test("a run on a site the engine chose for the operator's requirement says so", async () => {
+    const { state, target } = makeLinearState();
+    state.setOperatorRequirement(target, { gpus: 1 });
+    setFetchResolving(jsonResponse(completed(target)));
+
+    const out = await executeOperatorAndFormat(state, makeConfig(), target);
+
+    expect(out.split("\n")[0]).toContain(
+      `Executed operator ${target} on an execution site chosen for its requirement;`
+    );
+  });
+
+  test("a sampled run limits the operator's input, drops site assignments and says so", async () => {
+    const { state, target } = makeLinearState();
+    state.setOperatorSite(target, "g4dn.xlarge");
+    setFetchResolving(jsonResponse(completed(target)));
+
+    const out = await executeOperatorAndFormat(state, makeConfig(), target, { sampleRows: 40 });
+
+    const body = requestBody();
+    expect(body.logicalPlan.operators.filter((o: any) => o.operatorType === "Limit").map((o: any) => o.limit)).toEqual([
+      40,
+    ]);
+    expect(body.workflowSettings.operatorSites).toEqual({});
+    expect(out.split("\n")[0]).toMatch(
+      new RegExp(
+        `^Executed operator ${target} on a sample \\(the first 40 rows of each source\\) on the default computing unit; the run took`
+      )
+    );
+  });
+
+  test("a full run reports the site and the operator's processing time from the backend", async () => {
+    const { state, target } = makeLinearState();
+    state.setOperatorSite(target, "g4dn.xlarge");
+    const legacy = toLegacyResponse(completed(target));
+    Object.assign(legacy.operators[target], { inputTuples: 2000, dataProcessingTimeMs: 300000, numWorkers: 2 });
+    setFetchResolving(legacyJsonResponse(legacy));
+
+    const out = await executeOperatorAndFormat(state, makeConfig(), target);
+
+    expect(requestBody().workflowSettings.operatorSites).toEqual({ [target]: "g4dn.xlarge" });
+    expect(requestBody().logicalPlan.operators.some((o: any) => o.operatorType === "Limit")).toBe(false);
+    expect(out.split("\n")[0]).toMatch(
+      new RegExp(
+        `^Executed operator ${target} on execution site g4dn\\.xlarge; the run took [\\d.]+ s end to end, including any machine start-up; the operator spent 5\\.0 min processing its 2000 input rows \\(summed over 2 workers\\)\\.$`
+      )
+    );
+  });
+});
+
+describe("siteLossNote", () => {
+  const lost = [makeFatal("java.lang.RuntimeException: fault tolerance is not enabled")];
+
+  test("blames the hour limit for a site run lost near an hour", () => {
+    const note = siteLossNote(lost, { operatorSites: { op: "c7i.4xlarge" } }, 3555);
+    expect(note).toContain("An execution site's machine left the run after 59.3 min");
+    expect(note).toContain("likely outlasted the site's per-run hour limit");
+  });
+
+  test("calls a site run lost early a failure, not the hour limit", () => {
+    const note = siteLossNote(lost, { operatorRequirements: { op: { gpus: 1 } } }, 582.6);
+    expect(note).toContain("left the run after 9.7 min");
+    expect(note).toContain("failed or lost its connection");
+    expect(note).not.toContain("outlasted");
+  });
+
+  test("points at running two sites at once when an early loss had more than one site", () => {
+    const note = siteLossNote(lost, { operatorSites: { a: "g4dn.xlarge", b: "c7i.4xlarge" } }, 300);
+    expect(note).toContain("more than one execution site");
+    expect(note).not.toContain("may succeed if tried again");
+  });
+
+  test("says nothing for a run on the default computing unit or another error", () => {
+    expect(siteLossNote(lost, { operatorSites: {} }, 3555)).toBe("");
+    expect(siteLossNote([makeFatal("boom")], { operatorSites: { op: "g4dn.xlarge" } }, 10)).toBe("");
   });
 });

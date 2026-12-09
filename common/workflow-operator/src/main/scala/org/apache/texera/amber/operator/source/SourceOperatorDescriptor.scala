@@ -38,14 +38,15 @@ abstract class SourceOperatorDescriptor extends LogicalOp {
       executionId: ExecutionIdentity,
       execClassName: String,
       parallelizable: Boolean = false,
-      outputSchema: () => Schema = () => sourceSchema()
+      outputSchema: () => Schema = () => sourceSchema(),
+      execArg: => String = objectMapper.writeValueAsString(this)
   ): PhysicalOp =
     PhysicalOp
       .sourcePhysicalOp(
         workflowId,
         executionId,
         operatorIdentifier,
-        OpExecWithClassName(execClassName, objectMapper.writeValueAsString(this))
+        OpExecWithClassName(execClassName, execArg)
       )
       .withInputPorts(operatorInfo.inputPorts)
       .withOutputPorts(operatorInfo.outputPorts)

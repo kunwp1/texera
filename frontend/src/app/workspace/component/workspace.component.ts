@@ -63,6 +63,7 @@ import { WorkflowEditorComponent } from "./workflow-editor/workflow-editor.compo
 import { MenuComponent } from "./menu/menu.component";
 import { MiniMapComponent } from "./workflow-editor/mini-map/mini-map.component";
 import { LeftPanelComponent } from "./left-panel/left-panel.component";
+import { OffloadRunDockComponent } from "./agent/offload-run-dock/offload-run-dock.component";
 import { AgentPanelComponent } from "./agent/agent-panel/agent-panel.component";
 import { PropertyEditorComponent } from "./property-editor/property-editor.component";
 import { JupyterNotebookPanelComponent } from "./jupyter-notebook-panel/jupyter-notebook-panel.component";
@@ -89,6 +90,7 @@ export const SAVE_DEBOUNCE_TIME_IN_MS = 5000;
     AgentPanelComponent,
     PropertyEditorComponent,
     JupyterNotebookPanelComponent,
+    OffloadRunDockComponent,
   ],
 })
 export class WorkspaceComponent implements AfterViewInit, OnInit, OnDestroy {

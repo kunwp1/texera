@@ -31,7 +31,7 @@ import org.apache.texera.amber.core.virtualidentity.{
   PhysicalOpIdentity,
   WorkflowIdentity
 }
-import org.apache.texera.amber.core.workflow.{InputPort, PhysicalOp, PortIdentity}
+import org.apache.texera.amber.core.workflow.{InputPort, PhysicalOp, PinnedSite, PortIdentity}
 import org.apache.texera.amber.engine.architecture.coordinator.CoordinatorConfig
 import org.apache.texera.amber.engine.architecture.coordinator.execution.WorkflowExecution
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.{
@@ -46,6 +46,7 @@ import org.apache.texera.amber.engine.architecture.scheduling.config.{
   WorkerConfig
 }
 import org.apache.texera.amber.engine.common.AmberRuntime
+import org.apache.texera.amber.engine.site.ExecutionSites
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpecLike
 
@@ -267,6 +268,47 @@ class WorkflowExecutionManagerSpec
     await(round2)
     assert(rpcProbe.initializedWorkers.contains(udfWorkerId))
     assert(rpcProbe.startedWorkers.contains(udfWorkerId))
+  }
+
+  /** Advances a workflow whose only region runs one worker pinned to the site `siteKey`. */
+  private def advancePinnedRegion(
+      siteKey: String
+  ): (Future[Unit], CoordinatorRpcProbe, ActorVirtualIdentity) = {
+    val op = createSourceOp(s"op-$siteKey").withLocationPreference(Some(PinnedSite(siteKey)))
+    val workerId = createWorkerId(op)
+    val rpcProbe = new CoordinatorRpcProbe(_ => Some(EmptyReturn()))
+    val coordinator = createCoordinatorHarness(rpcProbe)
+    val manager = new WorkflowExecutionManager(
+      WorkflowExecution(),
+      CoordinatorConfig(None, None, None, None),
+      rpcProbe.asyncRPCClient
+    )
+    manager.schedule = Schedule(Map(0 -> Set(createSingleWorkerRegion(1, op, workerId))))
+    manager.setupActorRefService(coordinator.actorRefService)
+    (manager.advanceRegionExecutions(coordinator.actorService), rpcProbe, workerId)
+  }
+
+  it should "fail the returned future when a region's execution site failed to start" in {
+    val siteError = new IllegalStateException("machine was not reachable over SSH in time")
+    ExecutionSites.expect("p@failed")
+    ExecutionSites.failed("p@failed", siteError)
+
+    val (advance, rpcProbe, _) = advancePinnedRegion("p@failed")
+
+    assert(intercept[IllegalStateException](await(advance)) eq siteError)
+    assert(rpcProbe.initializedWorkers.isEmpty)
+    ExecutionSites.forget("p@failed")
+  }
+
+  it should "start a region pinned to an execution site that has joined" in {
+    ExecutionSites.expect("p@joined")
+    ExecutionSites.joined("p@joined", system.deadLetters.path.address)
+
+    val (advance, rpcProbe, workerId) = advancePinnedRegion("p@joined")
+
+    await(advance)
+    assert(rpcProbe.initializedWorkers == Seq(workerId))
+    ExecutionSites.forget("p@joined")
   }
 
   "Jumping to an operator's region" should
